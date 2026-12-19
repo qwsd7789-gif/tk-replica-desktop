@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>浩哥工作台 · 跨境复刻工作室</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="brand-btn" data-nav="home">
+        <span class="brand-mark">浩</span>
+        <span class="brand-name">浩哥工作台</span>
+      </button>
+      <span class="running-pill" id="headerRunningPill" hidden><span class="spinner"></span><span id="headerRunningText"></span></span>
+    </div>
+    <nav class="mode-nav" aria-label="主导航">
+      <button class="nav-btn active" data-nav="home" id="projectsTab">跨境复刻工作室</button>
+      <button class="nav-btn" data-nav="queue" id="queueTab">任务队列</button>
+    </nav>
+    <div class="topbar-right">
+      <button class="pill-btn" data-nav="settings"><span class="dot-pulse" id="cloudDot" title="云服务连接状态"></span> 设置</button>
+      <button class="pill-btn" id="openAuthBtn">登录 / 注册</button>
+    </div>
+  </header>
+
+  <!-- 项目内 4 步导航栏 -->
+  <div id="workspaceChrome" hidden>
+    <div class="step-toolbar">
+      <div class="tb-left">
+        <button class="pill-btn" id="workspaceBackBtn">← 返回</button>
+        <span class="proj-name" id="toolbarProjTitle">未命名项目</span>
+        <span class="tag ai" id="toolbarSwapBadge" hidden></span>
+      </div>
+
+      <nav class="stepper" id="stepperNav">
+        <button class="step-item is-active" data-nav="step1"><span class="num">1</span>原片分析</button>
+        <button class="step-item" data-nav="step2"><span class="num">2</span>参考图</button>
+        <button class="step-item" data-nav="step3"><span class="num">3</span>分镜与视频</button>
+        <button class="step-item" data-nav="step4"><span class="num">4</span>成片与导出</button>
+      </nav>
+
+      <div class="tb-right">
+        <button class="pill-btn" id="btnViewSource">预览原片</button>
+        <button class="pill-btn ai" id="btnToolbarOneClick">✦ 一键复刻</button>
+        <button class="pill-btn danger" id="btnToolbarPause" hidden>Ⅱ 暂停</button>
+      </div>
+    </div>
+
+    <div class="timing-strip">
+      <span id="workspaceStatusLine">准备就绪</span>
+      <span class="muted" id="workspaceModelHint"></span>
+    </div>
+  </div>
+
+  <!-- 主内容 -->
+  <main class="stage">
+    <!-- ==================== 1. 首页（Hero + 紫框输入卡 + 我的复刻项目 / 批次详情） ==================== -->
+    <section class="page is-active" id="page-home">
+      <div class="hero-wrap" id="homeHeroSection">
+        <div class="hero-eyebrow">浩哥工作台 · CROSS-BORDER REPLICATION STUDIO</div>
+        <h1 class="hero-title">跨境复刻工作室</h1>
+
+        <div class="composer" id="page-create">
+          <div class="dropzone" id="homeDropZone">
+            <div class="dropzone-center">
+              <div class="dropzone-title">上传、拖入或 Cmd+V 粘贴原视频（支持一次多条）</div>
+              <div class="dropzone-actions">
+                <button type="button" class="btn white pill-cta" id="pickVideosBtn">选择视频（可多选）</button>
+                <button type="button" class="btn sm" id="clearStagedBtn" hidden>清空已选</button>
+              </div>
+            </div>
+            <div class="row-between mt-12" id="stagedSummaryRow" hidden>
+              <span class="muted" id="stagedSummaryText"></span>
+              <button type="button" class="btn sm" id="stagedToggleBtn" hidden>展开全部</button>
+            </div>
+            <div class="staged-grid" id="stagedVideosGrid"></div>
+          </div>
+
+          <div class="swap-panel" id="swapFields">
+            <div class="row-between">
+              <div class="swap-head-title">🛍 替换商品（可选）</div>
+              <button type="button" class="btn sm" id="clearProdImgsBtn" hidden>清空</button>
+            </div>
+            <div class="swap-body">
+              <div class="swap-thumbs" id="swapThumbsRow" title="拖入、点击或 Cmd+V 粘贴商品图（最多 4 张）">
+                <button type="button" class="prod-chip-add" id="prodChipAddBtn" title="点击或拖入商品图" aria-label="添加商品图">＋</button>
+                <button type="button" class="prod-chip-add" id="prodChipAddBtn2" title="点击或拖入商品图" aria-label="添加商品图">＋</button>
+              </div>
+              <div class="product-details">
+                <input type="text" id="swapNameInput" placeholder="商品名称（选填）" aria-label="商品名称" />
+                <textarea id="swapNoteInput" rows="2" placeholder="商品卖点、使用方式或备注（选填）" aria-label="商品卖点和备注"></textarea>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer-footer">
+            <div class="composer-controls">
+              <select id="homeTargetLangSelect" class="pill-select" title="口播台词目标语言">
+                <option value="">语言：跟随原视频</option>
+                <option value="English">语言：英语</option>
+                <option value="Spanish">语言：西语</option>
+                <option value="Portuguese">语言：葡语</option>
+                <option value="German">语言：德语</option>
+                <option value="French">语言：法语</option>
+                <option value="Japanese">语言：日语</option>
+                <option value="Korean">语言：韩语</option>
+                <option value="Chinese">语言：中文</option>
+              </select>
+              <select id="homeVideoAspectSelect" class="pill-select" title="生成视频画幅">
+                <option value="follow">画幅：跟随原视频</option>
+                <option value="9:16">画幅：9:16</option>
+                <option value="16:9">画幅：16:9</option>
+                <option value="1:1">画幅：1:1</option>
+                <option value="3:4">画幅：3:4</option>
+                <option value="4:3">画幅：4:3</option>
+              </select>
+              <details class="more-options">
+                <summary class="pill-select">⚙ 高级</summary>
+                <div class="more-popover">
+                  <fieldset class="choices"><legend>一键复刻模式</legend>
+                    <label><input type="radio" name="mode" value="auto">全自动完成</label>
+                    <label><input type="radio" name="mode" value="review" checked>出参考图后暂停确认</label>
+                    <label><input type="radio" name="mode" value="manual">仅逐步准备</label>
+                  </fieldset>
+                  <div class="row mt-8">
+                    <select id="tierSelect">
+                      <option value="efficiency">标准分析（前30秒5积分，之后每15秒加3积分，不足向上取整）</option>
+                      <option value="quality">精细分析（前30秒5积分，之后每15秒加3积分，不足向上取整）</option>
+                    </select>
+                    <select id="homeImgModelSelect"></select>
+                    <select id="homeVidModelSelect"></select>
+                    <button type="button" class="btn sm" data-nav="settings">模型设置</button>
+                  </div>
+                </div>
+              </details>
+              <span class="muted cost-pill" id="costHint" hidden></span>
+            </div>
+            <div class="composer-cta">
+              <button type="button" class="btn white pill-cta" id="startStepByStepBtn" disabled>开始复刻 →</button>
+              <button type="button" class="btn ai pill-cta" id="startBatchOneClickBtn" disabled>✦ 一键复刻 →</button>
+            </div>
+          </div>
+          <div class="muted mt-8" id="createProgressHint" role="status"></div>
+          <div id="modeHint" hidden></div>
+          <div id="uploadHint" hidden></div>
+        </div>
+      </div>
+
+      <div class="projects-section">
+        <div class="projects-head">
+          <div class="row">
+            <button type="button" class="pill-btn" id="groupBackBtn" hidden>← 我的复刻项目</button>
+            <h2 id="libraryTitle">我的复刻项目</h2>
+            <span class="muted count-badge" id="projectCountLabel"></span>
+          </div>
+          <div class="row">
+            <input type="search" class="search-pill" id="projectSearchInput" placeholder="搜索项目或商品" aria-label="搜索项目或商品" />
+            <button type="button" class="pill-btn" id="syncCloudTasksBtn">同步云端</button>
+            <button type="button" class="pill-btn" id="openExampleBtn">示例</button>
+            <button type="button" class="pill-btn" id="newProjectBtn">＋ 新建项目</button>
+          </div>
+        </div>
+
+        <div class="batch-progress" id="homeBatchPanel" hidden></div>
+
+        <div class="row-between library-tools">
+          <div class="row" id="libraryFilters">
+            <button type="button" class="pill-btn" data-filter="all">全部</button>
+            <button type="button" class="pill-btn" data-filter="running">制作中</button>
+            <button type="button" class="pill-btn" data-filter="review">待确认</button>
+            <button type="button" class="pill-btn" data-filter="completed">已完成</button>
+            <button type="button" class="pill-btn" data-filter="failed">失败</button>
+          </div>
+          <div class="muted" id="homeProgressHint" role="status"></div>
+        </div>
+
+        <div class="batch-bar" id="batchActionBar" hidden>
+          <div class="row">
+            <strong>已选 <span id="selectedCount">0</span> 条</strong>
+            <button type="button" class="btn sm" id="batchSelectAllBtn">全选</button>
+            <button type="button" class="btn sm" id="batchClearSelBtn">取消</button>
+          </div>
+          <div class="row">
+            <button type="button" class="btn sm ai" id="batchResumeBtn">✦ 批量继续</button>
+            <button type="button" class="btn sm danger" id="batchDeleteBtn">删除</button>
+          </div>
+        </div>
+
+        <div class="projects-grid" id="projectsGrid"></div>
+      </div>
+    </section>
+    <section class="page" id="page-example">
+      <div class="row-between"><h1>随行咖啡杯 <span class="tag">离线示例</span></h1><div class="row"><button class="btn" data-nav="home">返回项目</button><button class="btn ai" data-nav="create">新建项目</button></div></div>
+      <div class="muted mt-8">原创产品动画示例 · 无需登录或上传文件。点击分镜查看对应片段和提示词。</div>
+      <div class="demo-layout mt-16"><div class="card"><div class="compare-videos">
+        <div class="cmp-pane">原片<video id="sampleSource" muted playsinline src="./sample/original.mp4"></video></div>
+        <div class="cmp-pane">成片<video id="sampleFinal" muted playsinline src="./sample/final.mp4"></video></div></div>
+        <div class="row mt-12"><button class="btn white" id="samplePlay">同步播放</button><button class="btn" id="sampleReset">从头播放</button><input id="sampleSeek" aria-label="示例进度" type="range" min="0" max="9" step="0.01" value="0"></div></div>
+        <div class="card"><h3>分镜与参考图</h3><div id="sampleShots"></div><h3 class="mt-16">片段提示词</h3><p class="mt-8" id="samplePrompt"></p></div>
+      </div>
+    </section>
+    <!-- ==================== 2. 第 1 步：原片分析 ==================== -->
+    <section class="page" id="page-step1">
+      <div class="split-2">
+        <div class="card">
+          <div class="row-between">
+            <h3>原片与自动切镜</h3>
+            <span class="tag ok" id="step1CutBadge">待切镜</span>
+          </div>
+          <video id="step1SourceVideo" class="video-box mt-12" controls playsinline></video>
+          <div class="cut-timeline" id="step1CutTimeline"></div>
+          <div class="muted mt-12" id="step1PrepMeta"></div>
+          <div class="row mt-12">
+            <button class="btn ai" id="runCloudAnalyzeBtn">分析原片</button>
+            <button class="btn white" data-nav="step2">确认参考图 →</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <div class="subtabs" id="step1Subtabs" style="margin:0;border:0;padding:0">
+              <button class="subtab is-active" data-s1tab="shots">分镜内容</button>
+              <button class="subtab" data-s1tab="audio">提取台词</button>
+              <button class="subtab" data-s1tab="people">人物信息</button>
+              <button class="subtab" data-s1tab="swap">换品改动</button>
+            </div>
+            <span class="muted" id="step1AnalyzeStatus"></span>
+          </div>
+          <div id="step1DetailBody" class="mt-12">
+            <div class="empty-box">点击左侧「分析原片」，自动提取画面镜头、原声台词和人物设定</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 3. 第 2 步：参考图 ==================== -->
+    <section class="page" id="page-step2">
+      <div class="card">
+        <div class="row-between">
+          <div>
+            <h3>参考图与人物设定</h3>
+            <div class="muted">确认人物、场景和商品外观，再生成视频。</div>
+          </div>
+          <div class="row">
+            <select id="projectImageModel" aria-label="项目图片模型"></select><button class="btn ai" id="genAllRefsBtn">生成参考图</button>
+            <button class="btn white" data-nav="step3">生成片段 →</button>
+          </div>
+        </div>
+      </div>
+      <div class="assets-grid" id="refJobsGrid"></div>
+    </section>
+
+    <!-- ==================== 4. 第 3 步：生成片段 ==================== -->
+    <section class="page" id="page-step3">
+      <div class="card">
+        <div class="row-between">
+          <div class="row">
+            <div class="seg-pills" id="step3SegPills"></div>
+            <details class="format-options"><summary>高级设置</summary><div class="row mt-8"><select id="modelFormatSelect" >
+              <option value="minimax_h3">提示词格式：MiniMax H3</option>
+              <option value="seedance_20">提示词格式：Seedance 2.0</option>
+              <option value="seedance_25">提示词格式：Seedance 2.5</option>
+              <option value="wan_30">提示词格式：Wan 3.0</option>
+            </select>
+            <select id="step3VideoAspectSelect"  title="生成视频画幅">
+              <option value="follow">生成画幅：跟随原视频</option>
+              <option value="9:16">生成画幅：9:16</option>
+              <option value="16:9">生成画幅：16:9</option>
+              <option value="1:1">生成画幅：1:1</option>
+              <option value="3:4">生成画幅：3:4</option>
+              <option value="4:3">生成画幅：4:3</option>
+            </select>
+            </div></details>
+            <span class="tag ok" id="precheckBadge" hidden>检查通过 ✓</span>
+          </div>
+          <div class="row">
+            <button class="btn" id="reswapBtn">更换商品并创建副本</button>
+            <button class="btn" id="genAllVideosBtn">生成剩余片段</button>
+            <button class="btn white" data-nav="step4">预览与导出 →</button>
+          </div>
+        </div>
+      </div>
+      <div id="step3SegWorkspace" class="mt-16"></div>
+    </section>
+
+    <!-- ==================== 5. 第 4 步：预览与导出 ==================== -->
+    <section class="page" id="page-step4">
+      <div class="card">
+        <div class="row-between">
+          <div>
+            <h3>预览与导出</h3>
+            <div class="muted">将全部视频片段统一音量拼接成片，并与原视频同屏同步对比</div>
+          </div>
+          <div class="row">
+            <button class="btn" id="pickManualClipsBtn">导入本地片段</button>
+            <details class="export-options"><summary>导出剪映草稿</summary><div class="row mt-8"><span class="muted">保留分段，不含背景音乐</span><label class="row muted">
+              <input type="checkbox" id="exportJianyingSrtChk" checked />
+              <span>附带 .srt 字幕</span>
+            </label>
+            <button class="btn" id="exportJianyingBtn">导出到项目目录</button>
+            <button class="btn sm" id="exportJianyingPickDirBtn" title="指定导出目录（例如剪映草稿根目录）">指定导出目录</button>
+            </div></details>
+            <button class="btn ai" id="composeFinalBtn">合成 MP4</button>
+          </div>
+        </div>
+        <div class="card-subtle mt-12" id="step4ComposeStatus">等待合成成片...</div>
+        <div class="card-subtle mt-8" id="step4JianyingStatus" hidden></div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="row-between">
+          <h3>对比原片</h3>
+          <div class="row">
+            <button class="btn sm" id="pickLeftCmpBtn">换左边原片</button>
+            <button class="btn sm" id="pickRightCmpBtn">换右边成片</button>
+          </div>
+        </div>
+        <div class="compare-videos">
+          <div class="cmp-pane">
+            <div class="muted" style="margin-bottom:6px">左边：原视频</div>
+            <video id="cmpLeftVideo" playsinline></video>
+          </div>
+          <div class="cmp-pane">
+            <div class="muted" style="margin-bottom:6px">右边：新成片</div>
+            <video id="cmpRightVideo" playsinline></video>
+          </div>
+        </div>
+        <div class="row-between mt-12">
+          <div class="row">
+            <button class="btn white" id="cmpPlayBothBtn">▶ 同时播放</button>
+            <button class="btn" id="cmpPauseBothBtn">⏸ 暂停</button>
+            <button class="btn" id="cmpRestartBtn">↺ 从头放</button>
+          </div>
+          <div class="row">
+            <select id="cmpAudioMode">
+              <option value="right" selected>只听新片</option>
+              <option value="left">只听原片</option>
+              <option value="both">两边都听</option>
+              <option value="mute">全静音</option>
+            </select>
+            <select id="cmpSpeed">
+              <option value="0.5">0.5x</option>
+              <option value="0.75">0.75x</option>
+              <option value="1" selected>1.0x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5">1.5x</option>
+            </select>
+            <span class="mono muted" id="cmpTimeDisplay">00:00.00 / 00:00.00</span>
+          </div>
+        </div>
+        <input type="range" id="cmpScrubber" min="0" max="1000" value="0" class="scrubber" />
+      </div>
+    </section>
+
+    <!-- ==================== 7. 模型与服务 ==================== -->
+  </main>
+  <div id="settingsDrawer" class="drawer-mask" hidden>
+    <section id="page-settings" role="dialog" aria-label="设置" aria-modal="true">
+      <div class="row-between"><h1>设置</h1><button class="btn" data-close="settingsDrawer">关闭　Esc</button></div>
+      <div class="settings-meta row-between"><div><strong>TK Replica Studio　<span id="appVersionTag"></span></strong><div class="muted" id="storagePath"></div></div><div class="row"><button class="btn" id="revealStorage">项目文件夹</button><button class="btn" id="accountSettings">账号与积分</button></div></div>
+      <div class="row-between" style="margin-bottom:14px">
+        <div>
+          <h2 style="font-size:20px;font-weight:800">模型与服务</h2>
+          <div class="muted mt-8">分别设置新项目默认使用的图片模型和视频模型</div>
+        </div>
+        <button class="btn white" id="openAddProviderBtn">＋ 添加自定义</button>
+      </div>
+
+      <div class="row-between" style="border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:14px">
+        <div class="row" id="settingsCategoryTabs">
+          <button class="subtab is-active" data-stab="image">图片模型</button>
+          <button class="subtab" data-stab="video">视频模型</button>
+        </div>
+        <div class="row" id="activeModelSummaryPills"></div>
+      </div>
+
+      <div class="settings-shell">
+        <aside class="provider-sidebar" id="providerSidebar"></aside>
+        <div class="card" id="providerDetailPanel"></div>
+      </div>
+    </section>
+  </div>
+</div>
+<div class="modal-backdrop" id="accountModal" hidden><div class="modal">
+  <div class="row-between"><h3>账号与积分</h3><button class="btn sm" data-close="accountModal">关闭</button></div>
+  <div class="row-between mt-16"><span id="accountEmail"></span><button class="btn" id="logoutBtn" hidden>退出登录</button></div>
+  <div class="row mt-16"><button class="btn" id="openCreditsModal">可用 <span id="balanceCredits">0</span> 积分 · 明细与充值</button><button class="btn" id="changeService">连接设置</button></div>
+</div></div>
+
+<!-- 登录/注册弹窗 -->
+<div class="modal-backdrop" id="authModal" hidden>
+  <div class="modal" style="width:420px">
+    <div class="row-between">
+      <h3>登录 / 注册账号</h3>
+      <button class="btn sm" data-close="authModal">✕</button>
+    </div>
+    <details class="mt-12" id="serviceOptions"><summary>高级连接设置</summary>
+      <label class="muted">服务地址</label>
+      <input type="text" id="apiBaseInput" value="https://tk-api.haocheng.de5.net" style="width:100%;margin-top:4px" />
+    </details>
+    <div class="mt-12">
+      <label class="muted">邮箱</label>
+      <input type="email" id="authEmailInput" placeholder="you@example.com" style="width:100%;margin-top:4px" />
+    </div>
+    <div class="mt-12">
+      <label class="muted">密码（至少 8 位）</label>
+      <input type="password" id="authPasswordInput" placeholder="••••••••" style="width:100%;margin-top:4px" />
+    </div>
+    <div class="row mt-12">
+      <input type="text" id="authCodeInput" placeholder="注册验证码（仅注册填）" style="flex:1" />
+      <button class="btn sm" id="sendRegCodeBtn">发验证码</button>
+    </div>
+    <div class="row mt-16">
+      <button class="btn white" id="doLoginBtn">登录</button>
+      <button class="btn" id="doRegisterBtn">验证码注册</button>
+    </div>
+    <div class="muted mt-12" id="authMsg"></div>
+  </div>
+</div>
+
+<!-- 积分与卡密弹窗 -->
+<div class="modal-backdrop" id="creditsModal" hidden>
+  <div class="modal">
+    <div class="row-between">
+      <h3>积分与卡密充值</h3>
+      <button class="btn sm" data-close="creditsModal">✕</button>
+    </div>
+    <div class="metric-row mt-12">
+      <div class="metric-box"><div class="muted">可用积分</div><div class="metric-val" id="modalBalanceCredits" style="color:#fde68a">0</div></div>
+      <div class="metric-box"><div class="muted">冻结中</div><div class="metric-val" id="modalFrozenCredits">0</div></div>
+      <div class="metric-box"><div class="muted">参考扣费</div><div class="metric-val" style="font-size:12px">分析10 · 图5 · 视20</div></div>
+    </div>
+    <div class="row mt-16">
+      <input type="text" id="redeemCodeInput" placeholder="输入卡密：TK-XXXX-XXXX-XXXX" style="flex:1" />
+      <button class="btn white" id="doRedeemBtn">立即充值</button>
+    </div>
+    <div class="muted mt-8" id="redeemMsg"></div>
+    <div class="card-subtle mt-12" id="recentLedgerBox"></div>
+  </div>
+</div>
+
+<!-- 添加自定义供应商弹窗 -->
+<div class="modal-backdrop" id="addProviderModal" hidden>
+  <div class="modal">
+    <div class="row-between">
+      <h3 id="addProvModalTitle">添加自定义供应商</h3>
+      <button class="btn sm" data-close="addProviderModal">✕</button>
+    </div>
+    <div class="muted mt-8">填好名称、接口地址和 Key（只存在你电脑本地），选对应的接口格式就能直接用</div>
+    <div class="row mt-12">
+      <div style="flex:1">
+        <label class="muted">用途</label>
+        <select id="newProvCategory" style="width:100%;margin-top:4px">
+          <option value="image">图片生成</option>
+          <option value="video">视频生成</option>
+        </select>
+      </div>
+      <div style="flex:1.4">
+        <label class="muted">自己起个名字</label>
+        <input type="text" id="newProvName" placeholder="例如：我的生图接口 / 备用视频接口" style="width:100%;margin-top:4px" />
+      </div>
+    </div>
+    <div class="mt-12">
+      <label class="muted">接口协议</label>
+      <select id="newProvProtocol" style="width:100%;margin-top:4px"></select>
+    </div>
+    <div class="mt-12">
+      <label class="muted">接口地址（Base URL）</label>
+      <input type="text" id="newProvUrl" placeholder="https://api.example.com" style="width:100%;margin-top:4px" />
+    </div>
+    <div class="mt-12">
+      <label class="muted">API Key（本地加密保存）</label>
+      <input type="password" id="newProvKey" placeholder="sk-..." style="width:100%;margin-top:4px" />
+    </div>
+    <div class="row mt-12">
+      <div style="flex:1">
+        <label class="muted">模型 ID</label>
+        <input type="text" id="newProvModelId" placeholder="例如：gpt-image-1" style="width:100%;margin-top:4px" />
+      </div>
+      <div style="flex:1">
+        <label class="muted">显示名称（选填）</label>
+        <input type="text" id="newProvModelLabel" placeholder="例如：主力模型" style="width:100%;margin-top:4px" />
+      </div>
+    </div>
+    <div class="row-between mt-16">
+      <span class="muted">保存后立刻切换为当前使用模型</span>
+      <button class="btn white" id="confirmAddProviderBtn">保存并启用</button>
+    </div>
+  </div>
+</div>
+
+<!-- 添加模型弹窗 -->
+<div class="modal-backdrop" id="addModelModal" hidden>
+  <div class="modal" style="width:440px">
+    <div class="row-between">
+      <h3 id="addModelModalTitle">添加模型</h3>
+      <button class="btn sm" data-close="addModelModal">✕</button>
+    </div>
+    <div class="mt-12">
+      <label class="muted">模型 ID</label>
+      <input type="text" id="newModelIdInput" placeholder="例如：gpt-image-1 / seedance-2.5" style="width:100%;margin-top:4px" />
+    </div>
+    <div class="mt-12">
+      <label class="muted">显示名称（选填）</label>
+      <input type="text" id="newModelNameInput" placeholder="例如：主力高清模型" style="width:100%;margin-top:4px" />
+    </div>
+    <div class="mt-12" id="newModelDialectWrap" hidden>
+      <label class="muted">提示词格式</label>
+      <select id="newModelDialectInput" style="width:100%;margin-top:4px">
+        <option value="minimax_h3">MiniMax H3 格式</option>
+        <option value="seedance_20">Seedance 2.0 格式</option>
+        <option value="seedance_25">Seedance 2.5 / 通用格式</option>
+        <option value="wan_30">Wan 3.0 格式</option>
+      </select>
+    </div>
+    <div class="row-between mt-16">
+      <span class="muted">添加后可随时删除</span>
+      <button class="btn white" id="confirmAddModelBtn">确认添加</button>
+    </div>
+  </div>
+</div>
+
+<!-- 换品建副本弹窗 -->
+<div class="modal-backdrop" id="reswapModal" hidden>
+  <div class="modal" style="width:560px">
+    <div class="row-between">
+      <h3>更换商品并创建副本 · 5 积分</h3>
+      <button class="btn sm" data-close="reswapModal">✕</button>
+    </div>
+    <div class="muted mt-8">复用已有分镜，替换商品、卖点与口播语言。</div>
+    <div class="mt-12">
+      <label class="muted">新商品名称（必填）</label>
+      <input type="text" id="reswapModalName" placeholder="例如：VC 亮肤洁面膏 / 保湿精华液" style="width:100%;margin-top:4px" />
+    </div>
+    <div class="mt-12">
+      <label class="muted">新商品卖点说明（选填）</label>
+      <textarea id="reswapModalNote" rows="2" placeholder="核心卖点、成分、使用方式等（帮助改写台词与动作）" style="width:100%;margin-top:4px"></textarea>
+    </div>
+    <div class="mt-12">
+      <label class="muted">目标口播语言（可选）</label>
+      <select id="reswapModalLang" style="width:100%;margin-top:4px">
+        <option value="">跟随原视频</option>
+        <option value="English">English（英语）</option>
+        <option value="Spanish">Spanish（西班牙语）</option>
+        <option value="Portuguese">Portuguese（葡萄牙语）</option>
+        <option value="German">German（德语）</option>
+        <option value="French">French（法语）</option>
+        <option value="Japanese">Japanese（日语）</option>
+        <option value="Korean">Korean（韩语）</option>
+        <option value="Chinese">Chinese（中文）</option>
+      </select>
+    </div>
+    <div class="mt-12">
+      <div class="row-between">
+        <label class="muted">新商品图（最多 4 张，可标注拍摄角度）</label>
+        <div class="row">
+          <button class="btn sm" id="reswapModalPickImgsBtn">＋ 选择新商品图</button>
+          <button class="btn sm" id="reswapModalClearImgsBtn" hidden>清空图片</button>
+        </div>
+      </div>
+      <div class="swap-thumbs mt-8" id="reswapModalThumbsRow"></div>
+    </div>
+    <div class="row-between mt-16">
+      <span class="muted">原项目的参考图、视频和提示词版本都会保留</span>
+      <button class="btn ai" id="confirmReswapBtn">创建副本 · 5 积分</button>
+    </div>
+  </div>
+</div>
+
+<!-- 预览原片弹窗 -->
+<div class="modal-backdrop" id="sourceVideoModal" hidden>
+  <div class="modal" style="width:520px">
+    <div class="row-between">
+      <h3>原视频预览</h3>
+      <button class="btn sm" data-close="sourceVideoModal">✕ 关闭</button>
+    </div>
+    <video id="sourceModalVideo" class="video-box mt-12" controls playsinline></video>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>

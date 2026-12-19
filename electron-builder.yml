@@ -1,0 +1,65 @@
+appId: com.tkreplica.desktop
+productName: TK Replica Studio
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/main/**/*
+  - out/preload/**/*
+  - out/renderer/**/*
+  - resources/**/*
+  - package.json
+  - "!out/tests/**"
+  - "!ui-prototype/**"
+  - "!src/**"
+  - "!node_modules/ffprobe-static/**"
+extraResources:
+  - LICENSE
+  - THIRD_PARTY.md
+asarUnpack:
+  - resources/**
+  - node_modules/onnxruntime-node/**
+  - node_modules/ffmpeg-static/**
+mac:
+  category: public.app-category.video
+  hardenedRuntime: true
+  binaries:
+    - Contents/Resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg
+  files:
+    - out/main/**/*
+    - out/preload/**/*
+    - out/renderer/**/*
+    - resources/**/*
+    - package.json
+    - "!out/tests/**"
+    - "!ui-prototype/**"
+    - "!src/**"
+    - "!node_modules/ffprobe-static/**"
+    - "!node_modules/onnxruntime-node/bin/**/win32/**"
+    - "!node_modules/onnxruntime-node/bin/**/linux/**"
+  target:
+    - dmg
+    - zip
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+win:
+  files:
+    - out/main/**/*
+    - out/preload/**/*
+    - out/renderer/**/*
+    - resources/**/*
+    - package.json
+    - "!out/tests/**"
+    - "!ui-prototype/**"
+    - "!src/**"
+    - "!node_modules/ffprobe-static/**"
+    - "!node_modules/onnxruntime-node/bin/**/darwin/**"
+    - "!node_modules/onnxruntime-node/bin/**/linux/**"
+  target:
+    - nsis
+  artifactName: "${productName}-Setup-${version}-${arch}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+publish:
+  provider: generic
+  url: https://tk-api.haocheng.de5.net/releases/
