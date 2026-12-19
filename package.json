@@ -10,7 +10,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit",
-    "test:core": "node -e \"require('fs').mkdirSync('out/tests',{recursive:true})\" && ./node_modules/.bin/esbuild src/tests/core.test.ts --bundle --platform=node --format=cjs --outfile=out/tests/core.test.cjs --alias:electron=./src/tests/electron-stub.ts --external:ffmpeg-static --external:onnxruntime-node && node --test out/tests/core.test.cjs",
+    "test:core": "node -e \"require('fs').mkdirSync('out/tests',{recursive:true})\" && esbuild src/tests/core.test.ts --bundle --platform=node --format=cjs --outfile=out/tests/core.test.cjs --alias:electron=./src/tests/electron-stub.ts --external:ffmpeg-static --external:onnxruntime-node && node --test out/tests/core.test.cjs",
     "release:mac": "bash scripts/release-mac.sh",
     "package:mac": "electron-vite build && electron-builder --mac",
     "package:mac:dir": "electron-vite build && electron-builder --mac --dir",
