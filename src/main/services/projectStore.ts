@@ -43,6 +43,8 @@ export interface ProjectRecord {
   updatedAt: string;
   workDir: string;
   sourceVideoPath: string;
+  sourceHash?: string;
+  analysisUsage?: Record<string, unknown>;
   proxyVideoPath: string;
   audioPath: string | null;
   firstFramePath: string;

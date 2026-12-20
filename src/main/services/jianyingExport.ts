@@ -18,6 +18,7 @@ export interface JianyingExportOptions {
   videoClips: string[];
   includeSrt?: boolean;
   audioTimeline?: SrtTimelineEntry[];
+  clipRanges?: Array<{ start: number; end: number }>;
   dialogueTransform?: (text: string) => string;
 }
 
@@ -84,6 +85,7 @@ function formatSrtTime(sec: number): string {
 export function buildSrtFromAudioTimeline(
   audioTimeline: SrtTimelineEntry[],
   dialogueTransform?: (text: string) => string,
+  ranges?: Array<{ start: number; end: number; duration: number }>,
 ): { srtText: string; cueCount: number } {
   const cues: Array<{ start: number; end: number; text: string }> = [];
   for (const item of audioTimeline || []) {
@@ -99,7 +101,23 @@ export function buildSrtFromAudioTimeline(
     const endRaw = parseTimecodeToSec(item?.end_time);
     if (start === null) continue;
     const end = endRaw !== null && endRaw > start ? endRaw : start + 1.5;
-    cues.push({ start, end, text });
+    if (!ranges) {
+      cues.push({ start, end, text });
+      continue;
+    }
+    let offset = 0;
+    for (const range of ranges) {
+      const span = range.end - range.start;
+      if (span > 0 && start < range.end && end > range.start) {
+        const scale = range.duration / span;
+        const from = offset + Math.max(0, start - range.start) * scale;
+        const to = offset + Math.min(span, end - range.start) * scale;
+        const previous = cues.at(-1);
+        if (previous?.text === text && Math.abs(previous.end - from) < 0.001) previous.end = to;
+        else if (to - from >= 0.001) cues.push({ start: from, end: to, text });
+      }
+      offset += range.duration;
+    }
   }
   cues.sort((a, b) => a.start - b.start);
   const blocks = cues.map((cue, idx) => `${idx + 1}\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\n${cue.text}\n`);
@@ -117,7 +135,10 @@ export function buildSrtFromAudioTimeline(
  */
 export async function exportJianyingDraft(options: JianyingExportOptions): Promise<JianyingExportResult> {
   const { projectTitle, draftRootDir, videoClips, includeSrt = false, audioTimeline = [], dialogueTransform } = options;
-  const validClips = (videoClips || []).filter((p) => p && fs.existsSync(p));
+  const validClips = videoClips || [];
+  const missing = validClips.findIndex(p => !p || !fs.existsSync(p));
+  if (missing >= 0) throw new Error(`第 ${missing + 1} 个视频文件不存在，请重新选择`);
+  if (options.clipRanges && options.clipRanges.length !== validClips.length) throw new Error('字幕时间与片段数量不一致');
   if (!validClips.length) throw new Error('没有可导出的视频片段');
 
   fs.mkdirSync(draftRootDir, { recursive: true });
@@ -143,6 +164,7 @@ export async function exportJianyingDraft(options: JianyingExportOptions): Promi
   const speeds: Array<Record<string, unknown>> = [];
   const mainSegments: Array<Record<string, unknown>> = [];
 
+  const durations: number[] = [];
   let cursorUs = 0;
   for (let i = 0; i < validClips.length; i += 1) {
     const src = validClips[i];
@@ -153,6 +175,7 @@ export async function exportJianyingDraft(options: JianyingExportOptions): Promi
     const matId = uid();
     const speedId = uid();
     const durUs = toUs(meta.durationSec);
+    durations.push(durUs / 1_000_000);
     videoMaterials.push({
       id: matId,
       type: 'video',
@@ -237,7 +260,8 @@ export async function exportJianyingDraft(options: JianyingExportOptions): Promi
   let srtPath: string | undefined;
   let srtCueCount = 0;
   if (includeSrt) {
-    const built = buildSrtFromAudioTimeline(audioTimeline, dialogueTransform);
+    const ranges = options.clipRanges?.map((range, i) => ({ ...range, duration: durations[i] }));
+    const built = buildSrtFromAudioTimeline(audioTimeline, dialogueTransform, ranges);
     if (built.cueCount > 0) {
       srtPath = path.join(draftDir, 'subtitles.srt');
       fs.writeFileSync(srtPath, built.srtText, 'utf8');

@@ -204,7 +204,7 @@ export function precheckCompiledH3(
   }
 
   // 2. Unresolved {{placeholder}}
-  const unresolved = text.match(/\{\{[A-Za-z0-9_-]+\}\}/g);
+  const unresolved = text.replace(/<d>[\s\S]*?<\/d>/g, '').match(/\{\{[A-Za-z0-9_-]+\}\}|(?<![A-Za-z0-9_])(?:char|prod|scene|prop|obj|person|product)_[A-Za-z0-9_]+/gi);
   if (unresolved) {
     errors.push(
       makeIssue(

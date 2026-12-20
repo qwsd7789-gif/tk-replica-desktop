@@ -95,17 +95,16 @@ export class CloudApiClient {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refresh_token: this.state.refreshToken }),
         });
-        if (!resp.ok) return false;
+        if (resp.status === 401 || resp.status === 403) return false;
+        if (!resp.ok) throw new Error(`刷新登录状态失败 (HTTP ${resp.status})`);
         const data = (await resp.json()) as { access_token?: string; refresh_token?: string };
-        if (!data.access_token) return false;
+        if (!data.access_token) throw new Error('刷新登录状态失败，请重试');
         this.setState({
           accessToken: data.access_token,
           refreshToken: data.refresh_token || this.state.refreshToken,
         });
         this.onStateChange?.(this.getState());
         return true;
-      } catch {
-        return false;
       } finally {
         this.refreshInFlight = null;
       }
@@ -141,7 +140,7 @@ export class CloudApiClient {
         data && typeof data === 'object' && 'detail' in data
           ? String((data as { detail: unknown }).detail)
           : `HTTP ${resp.status}`;
-      throw new Error(detail);
+      throw new Error(auth && resp.status === 401 ? '登录已过期，请重新登录' : detail);
     }
     return data as T;
   }
@@ -235,6 +234,10 @@ export class CloudApiClient {
     return presign.object_key;
   }
 
+  reuseAnalysis(payload: { request_id: string; source_key: string; plan_key: string }) {
+    return this.request<{ task_id?: string; parent_task_id?: string }>('POST', '/v1/tasks/reuse', payload);
+  }
+
   submitPackTask(payload: {
     request_id: string;
     tier: 'efficiency' | 'quality';
@@ -258,6 +261,7 @@ export class CloudApiClient {
     payload: {
       request_id: string;
       swap_product_name: string;
+      frame_oss_keys?: string[];
       swap_product_note?: string;
       image_oss_keys?: string[];
       target_language?: string;

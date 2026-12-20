@@ -32,11 +32,17 @@ shots.forEach(([title], i) => {
 highlight(0);
 function start() {
   if (source.ended) jump(0);
-  void Promise.all([source.play(), final.play()]).catch(() => { source.pause(); final.pause(); });
+  play.disabled = true;
+  play.textContent = '加载中…';
+  void Promise.all([source.play(), final.play()]).catch(() => {
+    source.pause();
+    final.pause();
+    if (play.offsetWidth) play.textContent = '播放失败，请重试';
+  }).finally(() => { play.disabled = false; });
 }
 play.onclick = () => source.paused ? start() : source.pause();
 source.onplay = () => { play.textContent = '暂停'; };
-source.onpause = () => { final.pause(); play.textContent = '同步播放'; };
+source.onpause = () => { final.pause(); if (!play.textContent?.includes('失败')) play.textContent = '同步播放'; };
 source.ontimeupdate = () => {
   seek.value = String(source.currentTime);
   highlight(source.currentTime);

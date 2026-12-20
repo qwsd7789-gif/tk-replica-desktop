@@ -7,6 +7,24 @@ import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { CloudApiClient } from '../main/services/cloudApi';
+import { analysisKeys, fingerprint } from '../main/services/analysisKeys';
+
+test('analysis cache follows file contents, ordered products and analysis settings', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-'));
+  try {
+    const files = ['a', 'b', 'copy'].map(name => path.join(dir, name));
+    files.forEach((file, i) => fs.writeFileSync(file, i === 1 ? 'other' : 'same'));
+    const args = { sourceHash: await fingerprint(files[0]), tier: 'quality', aspectRatio: '9:16',
+      cuts: [2], swapProductName: '鞋', swapProductNote: '' };
+    const a = await analysisKeys(args, files.slice(0, 2));
+    assert.deepEqual(a, await analysisKeys({ ...args, sourceHash: await fingerprint(files[2]) }, [files[2], files[1]]));
+    const b = await analysisKeys(args, [files[1], files[0]]);
+    assert.equal(a?.source_key, b?.source_key);
+    assert.notEqual(a?.plan_key, b?.plan_key);
+    for (const change of [{ tier: 'efficiency' }, { cuts: [] }, { targetLanguage: 'en' }, { sourceHash: await fingerprint(files[1]) }])
+      assert.notEqual(a?.source_key, (await analysisKeys({ ...args, ...change }, []))?.source_key);
+  } finally { fs.rmSync(dir, { recursive: true }); }
+});
 import { compileAndPrecheckStoryboard } from '../main/services/compilerBridge';
 import {
   buildFullContactSheetFilter,
@@ -25,7 +43,17 @@ import { getFfmpegPath } from '../main/services/paths';
 import { OFFICIAL_VIDEO_KEY, ProviderRegistry } from '../main/services/providers';
 import { ProjectStore, type ProjectRecord } from '../main/services/projectStore';
 import { analysisCost, shouldKeepRequestId, studioStatus, syncSelection } from '../shared/studio';
-import { resolveVideoConcurrency, runWithConcurrency } from '../shared/concurrency';
+import { createSemaphore, resolveVideoConcurrency, runReferenceBatch, runWithConcurrency } from '../shared/concurrency';
+
+test('serial reference mode finishes each image before starting the next', async () => {
+  const files: Record<number, string> = {};
+  await runReferenceBatch([1, 2, 3, 4].map(index => ({ index })), files, async ({ index }) => {
+    assert.equal(Object.keys(files).length, index - 1);
+    await Promise.resolve();
+    files[index] = String(index);
+  }, () => {}, undefined, 1);
+  assert.equal(Object.keys(files).length, 4);
+});
 import {
   assembleProductSwapWhiteEditInputs,
   isWhiteBgRefJobMode,
@@ -602,7 +630,7 @@ test('runL0DeterministicQc checks duration, audio silence, 12fps white flash and
 });
 
 test('runWithConcurrency enforces bounded 2-way parallelism and respects stop signal', async () => {
-  assert.equal(resolveVideoConcurrency(true), 2);
+  assert.equal(resolveVideoConcurrency(true), 10);
   assert.equal(resolveVideoConcurrency(false), 2);
   assert.equal(resolveVideoConcurrency(false, 5), 3);
 
@@ -621,6 +649,19 @@ test('runWithConcurrency enforces bounded 2-way parallelism and respects stop si
   assert.equal(res.errors.length, 0);
   assert.deepEqual(done.sort((a, b) => a - b), [1, 2, 3, 4, 5]);
 
+  let videoActive = 0;
+  let videoPeak = 0;
+  const videos = Array.from({ length: 12 }, (_, index) => index);
+  const videoResult = await runWithConcurrency(videos, resolveVideoConcurrency(true), async () => {
+    videoActive += 1;
+    videoPeak = Math.max(videoPeak, videoActive);
+    await new Promise((r) => setTimeout(r, 15));
+    videoActive -= 1;
+  });
+  assert.equal(videoPeak, 10);
+  assert.equal(videoResult.completed, 12);
+  assert.equal(videoResult.errors.length, 0);
+
   let stopped = false;
   const started: number[] = [];
   const resStop = await runWithConcurrency(
@@ -635,6 +676,22 @@ test('runWithConcurrency enforces bounded 2-way parallelism and respects stop si
   );
   assert.equal(resStop.stoppedEarly, true);
   assert.ok(started.length <= 2);
+});
+
+test('partial exports stay unfinished and subtitles follow the selected clip', async () => {
+  const record = { status: 'completed', finalVideoPath: 'partial.mp4', completedSteps: [1,2,4],
+    cloudOutput: { storyboard_bundle: { segments: [{}, {}, {}] } }, generatedSegVideos: { 2: 'second.mp4' } } as unknown as ProjectRecord;
+  assert.equal(studioStatus(record), 'draft');
+  assert.equal(studioStatus({ ...record, generatedSegVideos: { 1:'a', 2:'b', 3:'c' } }), 'completed');
+  const cues = buildSrtFromAudioTimeline([
+    { start_time: 0, end_time: 4, text: 'first' },
+    { start_time: 12, end_time: 19, text: 'second' },
+    { start_time: 20, end_time: 21, text: 'third' },
+  ], undefined, [{ start: 10, end: 18, duration: 6 }]);
+  assert.equal(cues.cueCount, 1);
+  assert.match(cues.srtText, /00:00:01,500 --> 00:00:06,000\nsecond/);
+  await assert.rejects(exportJianyingDraft({ projectTitle: 'missing', draftRootDir: os.tmpdir(),
+    videoClips: [__filename, 'missing-clip.mp4'] }), /第 2 个视频文件不存在/);
 });
 
 test('exportJianyingDraft exports pure main video track (zero BGM, zero stickers) with optional SRT', async () => {
@@ -899,7 +956,6 @@ test('product_swap_white_edit input ordering and white-bg classification align w
 });
 
 test('createSemaphore enforces global max concurrency=2 across overlapping batch projects', async () => {
-  const { createSemaphore } = await import('../shared/concurrency');
   const sem = createSemaphore(2);
   let active = 0;
   let peak = 0;
@@ -1075,4 +1131,101 @@ test('CloudApiClient retries transient socket reset and HTTP 502 on media pollin
   } finally {
     await mock.close();
   }
+});
+
+test('Reference batch runs two at once, preserves indices and skips saved images', async () => {
+  const files: Record<number, string> = { 1: 'saved' };
+  const progress: number[] = [];
+  const starts: number[] = [];
+  let finishSecond!: () => void;
+  const blocked = new Promise<void>(resolve => { finishSecond = resolve; });
+  const batch = runReferenceBatch([1, 2, 3, 4].map(index => ({ index })), files, async ({ index }) => {
+    starts.push(index);
+    if (index === 2) await blocked;
+    files[index] = 'image' + index;
+  }, done => progress.push(done));
+  assert.deepEqual(starts, [2, 3]);
+  finishSecond();
+  await batch;
+  assert.deepEqual(starts, [2, 3, 4]);
+  assert.deepEqual(progress, [1, 2, 3, 4]);
+  assert.deepEqual(files, { 1: 'saved', 2: 'image2', 3: 'image3', 4: 'image4' });
+});
+
+test('Failed reference waits for its sibling to save, retry only fills gaps', async () => {
+  const files: Record<number, string> = {};
+  const jobs = [1, 2, 3].map(index => ({ index }));
+  await assert.rejects(runReferenceBatch(jobs, files, async ({ index }) => {
+    if (index === 1) throw new Error('failed image');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    files[index] = 'ok';
+  }, () => {}), /failed image/);
+  assert.deepEqual({ ...files }, { 2: 'ok' });
+  const retried: number[] = [];
+  await runReferenceBatch(jobs, files, async ({ index }) => {
+    retried.push(index);
+    files[index] = 'ok';
+  }, () => {});
+  assert.deepEqual(retried, [1, 3]);
+});
+
+test('Pause blocks queued references even after acquiring the official slot', async () => {
+  const pool = createSemaphore(1);
+  let paused = false;
+  const files: Record<number, string> = {};
+  await runReferenceBatch([1, 2, 3].map(index => ({ index })), files, ({ index }, canSubmit) =>
+    pool.run(async () => {
+      if (!canSubmit()) return;
+      paused = true;
+      files[index] = 'saved';
+    }), () => {}, () => paused);
+  assert.deepEqual(files, { 1: 'saved' });
+  assert.equal(pool.activeCount(), 0);
+});
+
+function speechFixture(start: number, end: number, boundary: number, type = '口播', action = 'char_1手持prod_1') {
+  return compileAndPrecheckStoryboard({
+    finalAnalysis: { audio_timeline: [
+      { start_time: 0, end_time: 18, type: 'bgm_vocal', content: 'canción' },
+      { start_time: 0, end_time: 18, type: '旁白', content: 'lyrics', include_in_dialogue: false },
+      { start_time: start, end_time: end, type, language: 'English', content: 'Three two one' },
+    ] },
+    bundle: {
+      style_profile: { visual_style: '手机实拍', speech_language: 'Spanish' },
+      subjects: [
+        { id: 'char_1', kind: 'person', ref_indices: [1], description: '人物', speaker_code: 'S1' },
+        { id: 'prod_1', kind: 'product', ref_indices: [1], description: '杯架', speaker_code: '' },
+      ],
+      segments: [0, boundary].map((t, i) => ({
+        source_start: t, source_end: i ? 24 : boundary, duration: i ? 24 - t : boundary,
+        refs: [1], subject_ids: i ? ['prod_1', 'char_1'] : ['char_1', 'prod_1'],
+        summary_action: action + '倒数{{a1}}', state_change_allowance: '', soundscape: '自然环境声',
+        shots: [{ source_shot_index: i + 1, cut_sec: 0, camera: '近景', action, speech_refs: [] }],
+      })),
+    },
+    jobs: [{ index: 1, is_scene_first_frame: true, prompt: '首帧' }],
+    totalDuration: 24, aspectLabel: '9:16 竖屏',
+  });
+}
+
+test('mix separates singing, uses spoken language and reserves the full 8.94–13.06 line', () => {
+  const result = speechFixture(8.94, 13.06, 11.01);
+  assert.equal(result.speech_catalog.length, 1);
+  assert.equal(result.segments[0].duration, 14);
+  assert.match(result.segments[0].prompts.minimax_h3, /<d>\[English\] Three two one<\/d>/);
+  assert.doesNotMatch(result.segments[0].prompts.minimax_h3, /lyrics|canción|\{\{a1\}\}/);
+});
+
+test('move a full crossing VO once, block sync overflow', () => {
+  const moved = speechFixture(12, 15, 14, '画外音');
+  assert.doesNotMatch(moved.segments[0].prompts.minimax_h3, /Three two one/);
+  assert.match(moved.segments[1].prompts.minimax_h3, /Three two one/);
+  assert.ok(speechFixture(12, 15, 14).segments[0].precheck.errors.some(e => e.code === 'SPEECH_OVERFLOW'));
+});
+
+test('map bare subjects per segment and reject unknown IDs without prefix matches', () => {
+  const result = speechFixture(1, 3, 11);
+  assert.match(result.segments[0].prompts.minimax_h3, /<Subject 1>手持<Subject 2>/);
+  assert.match(result.segments[1].prompts.minimax_h3, /<Subject 2>手持<Subject 1>/);
+  assert.ok(speechFixture(1, 3, 11, '口播', 'char_10手持prod_1').segments[0].precheck.errors.some(e => e.code === 'SYNTAX_UNRESOLVED_PLACEHOLDER'));
 });

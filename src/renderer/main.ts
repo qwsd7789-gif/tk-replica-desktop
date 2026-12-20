@@ -1,7 +1,7 @@
 import './example';
-import { analysisCost, shouldKeepRequestId, studioStatus, statusLabel, syncSelection, type StudioStatus } from '../shared/studio';
+import { missingSegments, analysisCost, shouldKeepRequestId, studioStatus, statusLabel, syncSelection, type StudioStatus } from '../shared/studio';
 import type { TkDesktopApi } from '../preload/index';
-import { createSemaphore, resolveVideoConcurrency, runWithConcurrency } from '../shared/concurrency';
+import { createSemaphore, resolveVideoConcurrency, runReferenceBatch, runWithConcurrency } from '../shared/concurrency';
 import {
   assembleProductSwapWhiteEditInputs,
   isWhiteBgRefJobMode,
@@ -133,6 +133,10 @@ interface ProjectRecord {
   updatedAt: string;
   workDir: string;
   sourceVideoPath: string;
+  sourceHash?: string;
+  analysisUsage?: { cache_hit?: string; stages?: Array<{
+    stage: string; input_tokens?: number; output_tokens?: number; elapsed_sec: number;
+  }> };
   proxyVideoPath: string;
   audioPath: string | null;
   firstFramePath: string;
@@ -174,6 +178,7 @@ interface ProjectRecord {
   refsApprovedForVideo?: boolean;
   awaitingReview?: boolean;
   pauseAfterRefs?: boolean;
+  serialRefs?: boolean;
   imageModelKey?: string;
   videoModelKey?: string;
 }
@@ -216,6 +221,7 @@ interface StagedVideo {
 
 interface CreateOpts {
   pauseAfterRefs: boolean;
+  serialRefs: boolean;
   imageModelKey: string;
   videoModelKey: string;
   tier: 'efficiency' | 'quality';
@@ -259,7 +265,7 @@ class PausedError extends Error {
 
 const OFFICIAL_IMAGE_KEY = 'haoge-official-image::official-img-2k';
 const OFFICIAL_VIDEO_KEY = 'haoge-official-video::official-h3-768p';
-const BATCH_CONCURRENCY = 2;
+const BATCH_CONCURRENCY = 10;
 const STAGED_COLLAPSE_LIMIT = 18;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -364,7 +370,22 @@ const analyzeBusy = new Map<string, BusyInfo>(); // jobId
 const refBusy = new Map<string, BusyInfo>(); // `${jobId}|${idx}`
 const segBusy = new Map<string, BusyInfo>(); // `${jobId}|${segIndex}`
 
+const adjustDrafts = new Map<string, { instruction: string; lang: string }>();
+let openSequence = 0;
+let openingId = '';
 let loggedInEmail = '';
+
+async function revealFile(path: string): Promise<void> {
+  try {
+    await window.tkApi.openPath(path);
+  } catch (err) {
+    showToast(cleanErr(err), 'error');
+  }
+}
+
+function projectStatus(proj: ProjectRecord, message: string, since = 0): void {
+  if (activeProject?.jobId === proj.jobId) setWorkspaceStatus(message, since);
+}
 
 // ---------------- Utilities ----------------
 function toFileUrl(p: string): string {
@@ -464,6 +485,8 @@ async function runAction(
       btn.classList.remove('is-busy');
       btn.disabled = false;
       btn.innerHTML = orig;
+      syncWorkspaceLocks();
+      if (btn.id === 'startStepByStepBtn') updateHomeButtons();
     }
   }
 }
@@ -641,6 +664,7 @@ function normalizedCompletedSteps(p: ProjectRecord): number[] {
     }
   }
   if (p.finalVideoPath) set.add(4);
+  if (missingSegments(p).length) { set.delete(3); set.delete(4); }
   return [...set].sort((a, b) => a - b);
 }
 
@@ -655,6 +679,8 @@ function refreshStepIfShowing(proj: ProjectRecord, step: number): void {
 
 // ---------------- Navigation ----------------
 function switchPage(pageId: string): void {
+  openSequence++;
+  openingId = '';
   if (pageId === 'step5') pageId = 'step4';
   const scrollToComposer = pageId === 'create';
   if (pageId === 'create') {
@@ -672,6 +698,7 @@ function switchPage(pageId: string): void {
     return;
   }
   if (pageId !== currentPage) {
+    if (currentPage === 'step4') pauseBoth();
     document.querySelectorAll<HTMLVideoElement>('video').forEach((v) => v.pause());
     window.scrollTo(0, 0);
     if (pageId === 'queue' || pageId === 'home') {
@@ -750,6 +777,10 @@ let accountRefreshSeq = 0;
 
 async function refreshAccountUI(): Promise<void> {
   const seq = ++accountRefreshSeq;
+  if (!$('creditsModal').hidden) {
+    $('modalBalanceCredits').textContent = $('modalFrozenCredits').textContent = '…';
+    $('recentLedgerBox').textContent = '正在查询积分…';
+  }
   const info = (await window.tkApi.appInfo()) as {
     version: string;
     projectsRoot: string;
@@ -826,10 +857,15 @@ async function refreshAccountUI(): Promise<void> {
     } else {
       $('recentLedgerBox').textContent = '暂无积分记录';
     }
-  } catch {
+  } catch (err) {
     if (seq !== accountRefreshSeq) return;
-    loggedInEmail = '';
-    $('openAuthBtn').textContent = '登录已过期，重新登录';
+    const expired = cleanErr(err).includes('登录已过期');
+    loggedInEmail = expired ? '' : info.session.email;
+    $('openAuthBtn').textContent = expired ? '登录已过期，重新登录' : '我的账号';
+    $('accountEmail').textContent = loggedInEmail;
+    $('balanceCredits').textContent = $('modalBalanceCredits').textContent = $('modalFrozenCredits').textContent = '—';
+    $('recentLedgerBox').textContent = expired ? '登录已过期，请重新登录' : '积分查询失败，请检查网络后重新打开';
+    dot.classList.add('off');
     $('logoutBtn').hidden = false;
   }
 }
@@ -841,7 +877,7 @@ function requireLogin(): boolean {
   return false;
 }
 
-$('revealStorage').addEventListener('click', () => void window.tkApi.openPath(projectsRoot));
+$('revealStorage').addEventListener('click', () => void revealFile(projectsRoot));
 $('accountSettings').addEventListener('click', () => $('openAuthBtn').click());
 $('changeService').addEventListener('click', () => {
   $('accountModal').hidden = true;
@@ -974,11 +1010,8 @@ function syncModelSelectors(): void {
 }
 
 async function setActiveModelKey(cat: ModelCategory, key: string): Promise<void> {
-  if (cat === 'image') providersState.activeImageKey = key;
-  else providersState.activeVideoKey = key;
-  providersState = (await window.tkApi.providers.save(
-    providersState as unknown as Record<string, unknown>,
-  )) as ProvidersState;
+  const field = cat === 'image' ? 'activeImageKey' : 'activeVideoKey';
+  providersState = await window.tkApi.providers.save({ ...providersState, [field]: key }) as ProvidersState;
   syncModelSelectors();
   updateHomeButtons();
   if (!$('settingsDrawer').hidden) renderSettingsPage();
@@ -1085,7 +1118,7 @@ function updateHomeButtons(): void {
   costEl.title = '每条视频单独计费，超出 30 秒的部分不足 15 秒按 15 秒计。第三方模型另计。';
   costEl.textContent = mode === 'manual'
     ? '仅本地准备，不扣积分'
-    : `${analysis} · 官方生图 2 积分/张 · 视频 15 积分/段`;
+    : `${analysis}，完整复用 0 积分，复用原片换品 5 积分 · 官方生图 2 积分/张 · 视频 15 积分/段`;
   $('newProjectBtn').textContent = n ? `已选 ${n} 条` : '＋ 新建项目';
 }
 
@@ -1352,6 +1385,7 @@ function readCreateOpts(): CreateOpts {
   const imgs = [...stagedProductImages];
   return {
     pauseAfterRefs: creationMode() === 'review',
+    serialRefs: ($('serialRefs') as HTMLInputElement).checked,
     imageModelKey: ($('homeImgModelSelect') as HTMLSelectElement).value,
     videoModelKey: ($('homeVidModelSelect') as HTMLSelectElement).value,
     tier: (($('tierSelect') as HTMLSelectElement).value as 'efficiency' | 'quality') || 'efficiency',
@@ -1370,6 +1404,7 @@ async function prepareVideoToProject(videoPath: string, opts: CreateOpts, groupI
     jobId: string;
     workDir: string;
     sourceVideoPath: string;
+    sourceHash?: string;
     prep: {
       probe: {
         width: number;
@@ -1397,6 +1432,7 @@ async function prepareVideoToProject(videoPath: string, opts: CreateOpts, groupI
     updatedAt: now,
     workDir: res.workDir,
     sourceVideoPath: res.sourceVideoPath,
+    sourceHash: res.sourceHash,
     proxyVideoPath: res.prep.proxyVideoPath,
     audioPath: res.prep.audioPath,
     firstFramePath: res.prep.firstFramePath,
@@ -1412,6 +1448,7 @@ async function prepareVideoToProject(videoPath: string, opts: CreateOpts, groupI
     cuts: res.shots.cuts || [],
     tier: opts.tier,
     pauseAfterRefs: opts.pauseAfterRefs,
+    serialRefs: opts.serialRefs,
     imageModelKey: opts.imageModelKey,
     videoModelKey: opts.videoModelKey,
     targetLanguage: opts.targetLanguage || '',
@@ -1689,15 +1726,17 @@ async function runFullPipelineForProject(proj: ProjectRecord, entry: RunEntry): 
   }
   checkPause(entry);
 
+  const plan = await getCompiledForProject(proj, true);
+  if (!plan?.segments.length) throw new Error('分镜整理失败，没有可以生成的段落');
+  for (const seg of plan.segments) assertSafeSegment(seg, getSegPromptText(proj, seg, getActiveDialect(proj)));
   // 第 2 步：参考图
-  const jobs = proj.refJobs;
-  for (let i = 0; i < jobs.length; i += 1) {
-    const job = jobs[i];
-    if (proj.localRefFiles[job.index]) continue;
-    checkPause(entry);
-    tick(`第2步 生成参考图 ${i + 1}/${jobs.length}`, 30 + Math.round((i / Math.max(1, jobs.length)) * 20));
-    await generateRefForProject(proj, job);
-  }
+  await runReferenceBatch(
+    proj.refJobs, proj.localRefFiles,
+    (job, canSubmit) => generateRefForProject(proj, job, canSubmit),
+    (done, total) => tick(`第2步 参考图已完成 ${done}/${total}`, 30 + Math.round(done / total * 20)),
+    () => pauseRequested || Boolean(entry.pause),
+    proj.serialRefs ? 1 : 2,
+  );
   checkPause(entry);
 
   // 批量「生完参考图先暂停确认」闸门：所有参考图已就绪、尚未确认且还没开始生视频时自动暂停，避免盲目扣视频积分
@@ -1709,7 +1748,7 @@ async function runFullPipelineForProject(proj: ProjectRecord, entry: RunEntry): 
     return true;
   }
 
-  // 第 3 步：分段视频（受控 2 路并行，严格贴合首尔单用户并发 2 上限且无竞态覆盖）
+  // 第 3 步：分段视频，官方媒体任务总并发受进程级信号量控制。
   const compiled = await getCompiledForProject(proj, true);
   if (!compiled?.segments.length) throw new Error('分镜整理失败，没有可以生成的段落');
   const fmt = getActiveDialect(proj);
@@ -1781,7 +1820,7 @@ function syncWorkspaceLocks(): void {
     'projectImageModel', 'step3ExecModelSelect', 'step3VideoAspectSelect', 'modelFormatSelect',
     'runCloudAnalyzeBtn',
     'genAllRefsBtn',
-    'genAllVideosBtn',
+    'genAllVideosBtn', 'genCurrentSegBtn', 'qcReshootSegBtn', 'recheckL0QcBtn', 'pickManualClipsBtn',
     'reswapBtn',
     'composeFinalBtn',
     'exportJianyingBtn',
@@ -1854,6 +1893,9 @@ function renderBatchPanel(): void {
 // ---------------- 手动操作也在卡片和顶栏上显示进度 ----------------
 async function trackManual<T>(proj: ProjectRecord, text: string, fn: () => Promise<T>): Promise<T> {
   manualBusy.set(proj.jobId, { text, since: Date.now() });
+  if (activeProject?.jobId === proj.jobId) {
+    document.querySelectorAll<HTMLButtonElement>('[data-pick-ver], [data-toggle-ref], #aiAdjustInstruction, #aiAdjustLangSelect, #aiAdjustPromptBtn').forEach(b => b.disabled = true);
+  }
   updateRunningUi();
   scheduleGridRender();
   try {
@@ -2606,6 +2648,7 @@ $('syncCloudTasksBtn').addEventListener('click', (e) => {
       const detail = (await window.tkApi.cloud.getTask(tid)) as {
         status: string;
         output?: Record<string, unknown> | null;
+        cost_meta?: ProjectRecord['analysisUsage'];
         duration_sec?: number;
       };
       if (!detail.output) continue;
@@ -2636,6 +2679,7 @@ $('syncCloudTasksBtn').addEventListener('click', (e) => {
         cloudTaskId: tid,
         cloudStatus: 'succeeded',
         cloudOutput: detail.output,
+        analysisUsage: detail.cost_meta,
         refJobs: ((detail.output.ref_jobs as StoredRefJob[]) || []).map((r, i) => ({ ...r, index: Number(r.index || i + 1) })),
         localRefFiles: {},
         refOssKeys: {},
@@ -2686,28 +2730,43 @@ function activeCompiledNow(): CompiledResult | null {
 }
 
 async function openProject(jobId: string, forcePage?: string): Promise<void> {
-  const proj = await getProject(jobId);
-  if (!proj) {
-    showToast('项目文件不存在', 'error');
-    return;
-  }
-  activeProject = proj;
-  manualComposeClips = [];
+  if (openingId === jobId) return;
+  const sequence = ++openSequence;
+  openingId = jobId;
+  const card = document.querySelector<HTMLElement>(`[data-open-proj="${CSS.escape(jobId)}"]`);
+  card?.setAttribute('aria-busy', 'true');
+  const indicator = document.createElement('span');
+  indicator.className = 'tag';
+  indicator.innerHTML = '<span class="spinner"></span> 正在打开…';
+  card?.prepend(indicator);
   try {
+    const proj = await getProject(jobId);
+    if (sequence !== openSequence) return;
+    if (!proj) {
+      showToast('项目文件不存在', 'error');
+      return;
+    }
     const compiled = await getCompiledForProject(proj);
+    if (sequence !== openSequence) return;
+    activeProject = proj;
+    manualComposeClips = [];
     if (compiled?.segments.length && !compiled.segments.some((s) => s.index === activeSegIndex)) {
       activeSegIndex = compiled.segments[0].index;
     }
-  } catch {
-    compiledCache.set(proj.jobId, null);
+    ($('modelFormatSelect') as HTMLSelectElement).value = getActiveDialect(proj);
+    const target = forcePage || `step${Math.max(1, Math.min(4, proj.currentStep || 1))}`;
+    switchPage(target);
+    const rt = runtimeForJob(proj.jobId);
+    if (rt?.kind === 'running') setWorkspaceStatus(rt.text, rt.since);
+    else if (proj.status === 'failed' && proj.lastError) setWorkspaceStatus(`上次出错：${proj.lastError}`);
+    else setWorkspaceStatus('准备就绪');
+  } catch (err) {
+    if (sequence === openSequence) showToast('打开项目失败，' + cleanErr(err), 'error');
+  } finally {
+    indicator.remove();
+    card?.removeAttribute('aria-busy');
+    if (sequence === openSequence) openingId = '';
   }
-  ($('modelFormatSelect') as HTMLSelectElement).value = getActiveDialect(proj);
-  const target = forcePage || `step${Math.max(1, Math.min(4, proj.currentStep || 1))}`;
-  switchPage(target);
-  const rt = runtimeForJob(proj.jobId);
-  if (rt?.kind === 'running') setWorkspaceStatus(rt.text, rt.since);
-  else if (proj.status === 'failed' && proj.lastError) setWorkspaceStatus(`上次出错：${proj.lastError}`);
-  else setWorkspaceStatus('准备就绪');
 }
 
 function updateWorkspaceChrome(): void {
@@ -2831,7 +2890,8 @@ function renderStep1(): void {
     btn.innerHTML = `<span class="spinner"></span> ${escapeHtml(busy.text)}`;
   } else {
     btn.disabled = false;
-    btn.textContent = `${activeProject.cloudOutput ? '↻ 重新分析' : '分析原片'} · ${analysisCost([activeProject.durationSec])} 积分`;
+    const price = analysisCost([activeProject.durationSec]);
+    btn.textContent = activeProject.cloudOutput ? `↻ 重新分析 · ${price} 积分` : `分析原片 · 最多 ${price} 积分`;
   }
   renderStep1Detail();
   syncWorkspaceLocks();
@@ -2857,7 +2917,13 @@ function renderStep1Detail(): void {
     return;
   }
 
-  statusEl.textContent = '分析已完成 ✓';
+  const usage = activeProject.analysisUsage;
+  const labels: Record<string, string> = { asr: '转写', stage1: '原片', stage15: '换品', stage2: '参考图规划', stage4: '分镜' };
+  const summaryText = usage?.cache_hit === 'full' ? '复用完整分析 · 0 积分 · 0 Token'
+    : usage?.cache_hit === 'source' ? '已复用原片拆解和转写' : '分析已完成 ✓';
+  statusEl.textContent = [summaryText, ...(usage?.stages || []).map(s =>
+    `${labels[s.stage] || s.stage} ${s.elapsed_sec}s` +
+    (s.stage === 'asr' ? '' : `（输入 ${s.input_tokens} / 输出 ${s.output_tokens} Token）`))].join(' · ');
   const out = activeProject.cloudOutput;
   // 字段名与云端 Stage1 输出一致：shots[shot_index,start_time,end_time,camera,visual,action_stages,state_transition]、
   // audio_timeline[start_time,end_time,type,speaker,content]、video_summary.theme、顶层 people / ref_jobs / swap_adaptation
@@ -2937,12 +3003,12 @@ function renderStep1Detail(): void {
     body.innerHTML = audioLines
       .map((l) => {
         const content = String(l.content || '');
-        const isSpeech = /口播|画外音|旁白|对白/.test(String(l.type || ''));
+        const isSpeech = l.include_in_dialogue !== false && /口播|画外音|旁白|对白/.test(String(l.type || ''));
         const newText = isSpeech ? replaced(content) : content;
         return `
         <div class="shot-row">
           <div class="row-between">
-            <span class="tag ${isSpeech ? 'ai' : ''}">${escapeHtml(l.type || '声音')}${l.speaker ? ` · ${escapeHtml(l.speaker)}` : ''}</span>
+            <span class="tag ${isSpeech ? 'ai' : ''}">${escapeHtml(l.type === 'bgm_vocal' ? '背景歌声 · 不进入口播' : l.type || '声音')}${l.language ? ' · ' + escapeHtml(l.language) : ''}${l.speaker ? ` · ${escapeHtml(l.speaker)}` : ''}</span>
             <span class="muted mono">${timeRange(l.start_time, l.end_time)}</span>
           </div>
           <div class="mt-8">${escapeHtml(content)}</div>
@@ -3124,6 +3190,8 @@ async function runCloudAnalyzeForProject(
     if (!taskId) {
       const created = (await window.tkApi.cloud.submitPack({
         requestId: mediaRequestId(proj, 'analysis'),
+        sourceHash: proj.sourceHash,
+        forceNew: Boolean(proj.cloudOutput),
         tier: proj.tier,
         durationSec: proj.durationSec,
         aspectRatio: proj.aspectRatio,
@@ -3151,6 +3219,7 @@ async function runCloudAnalyzeForProject(
         status: string;
         progress: number;
         progress_stage?: string;
+        cost_meta?: ProjectRecord['analysisUsage'];
         output: Record<string, unknown> | null;
         error_msg: string | null;
       };
@@ -3170,6 +3239,7 @@ async function runCloudAnalyzeForProject(
         proj.cloudStatus = 'succeeded';
         bumpMediaRequest(proj, 'analysis');
         proj.cloudOutput = t.output;
+        proj.analysisUsage = t.cost_meta;
         if (wasAnalyzed) {
           resetDownstreamForProject(proj);
         }
@@ -3227,7 +3297,8 @@ $('runCloudAnalyzeBtn').addEventListener('click', () => {
   void startAnalyzeManually(activeProject);
 });
 
-const officialMediaSemaphore = createSemaphore(2);
+const officialMediaSemaphore = createSemaphore(10);
+const officialImageSemaphore = createSemaphore(2);
 
 function parseShotSecLoose(val: unknown): number | null {
   if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, val);
@@ -3368,7 +3439,7 @@ function isWhiteBgRefJobLocal(job: StoredRefJob): boolean {
   return isWhiteBgRefJobMode(job);
 }
 
-async function generateRefForProject(proj: ProjectRecord, job: StoredRefJob): Promise<void> {
+async function generateRefForProject(proj: ProjectRecord, job: StoredRefJob, canSubmit = () => true): Promise<void> {
   const idx = Number(job.index || 1);
   const busyKey = `${proj.jobId}|${idx}`;
   refBusy.set(busyKey, { text: '正在生成', since: Date.now() });
@@ -3380,8 +3451,10 @@ async function generateRefForProject(proj: ProjectRecord, job: StoredRefJob): Pr
       const refImagePaths = await buildRefInputsForJob(proj, job);
       const targetAspect = resolveTargetVideoAspect(proj);
       const isOfficialImg = Boolean(resolveActiveModel('image', proj)?.provider.isOfficial ?? true);
-      const runImg = () =>
-        window.tkApi.providers.generateImage({
+      const runImg = async () => {
+        // A pause or another failure may have occurred while waiting for the shared slot.
+        if (!canSubmit()) return;
+        return window.tkApi.providers.generateImage({
           modelKey: proj.imageModelKey,
           prompt: job.prompt || '高清写实实拍参考图',
           aspectRatio: targetAspect.aspectRatio || '9:16',
@@ -3391,7 +3464,10 @@ async function generateRefForProject(proj: ProjectRecord, job: StoredRefJob): Pr
           requestId: mediaRequestId(proj, reqKey),
           isWhiteBg: isWhiteBgRefJobLocal(job),
         }) as Promise<{ localPath: string; sizeBytes: number; ossKey?: string }>;
-      res = isOfficialImg ? await officialMediaSemaphore.run(runImg) : await runImg();
+      };
+      const image = isOfficialImg ? await officialImageSemaphore.run(() => officialMediaSemaphore.run(runImg)) : await runImg();
+      if (!image) return;
+      res = image;
     } catch (err) {
       if (!shouldKeepRequestId(cleanErr(err))) {
         bumpMediaRequest(proj, reqKey);
@@ -3491,14 +3567,14 @@ function renderStep2(): void {
     card.querySelector<HTMLButtonElement>(`[data-gen-ref="${idx}"]`)!.addEventListener('click', () => {
       if (!guardManual(proj) || !requireLogin()) return;
       void trackManual(proj, `生成图 ${idx}`, async () => {
-        setWorkspaceStatus(`正在生成图 ${idx}…`, Date.now());
+        projectStatus(proj, `正在生成图 ${idx}…`, Date.now());
         try {
           await generateRefForProject(proj, job);
-          setWorkspaceStatus(`图 ${idx} 已生成`);
+          projectStatus(proj, `图 ${idx} 已生成`);
           showToast(`图 ${idx} 生成成功`);
         } catch (err) {
           const msg = cleanErr(err);
-          setWorkspaceStatus(`图 ${idx} 生成失败：${msg}`);
+          projectStatus(proj, `图 ${idx} 生成失败：${msg}`);
           showToast(msg, 'error');
         }
       });
@@ -3510,7 +3586,7 @@ function renderStep2(): void {
       void trackManual(proj, `重新设计图 ${idx} 人设与环境`, async () => {
         refBusy.set(busyKey, { text: '正在重新设计人物与场景…', since: Date.now() });
         refreshStepIfShowing(proj, 2);
-        setWorkspaceStatus(`正在为图 ${idx} 重新设计人物与场景…`, Date.now());
+        projectStatus(proj, `正在为图 ${idx} 重新设计人物与场景…`, Date.now());
         try {
           const res = (await window.tkApi.cloud.rerollRef({
             taskId: proj.cloudTaskId,
@@ -3543,12 +3619,12 @@ function renderStep2(): void {
             await saveProject(proj);
             await getCompiledForProject(proj, true);
             refreshCreditsSoon();
-            setWorkspaceStatus(`图 ${idx} 已换新人设/环境，点「${localPath ? '重画这张' : '生成这张'}」出新图`);
+            projectStatus(proj, `图 ${idx} 已换新人设/环境，点「${localPath ? '重画这张' : '生成这张'}」出新图`);
             showToast(`图 ${idx} 已重新设计人物与场景（请点「${localPath ? '重画这张' : '生成这张'}」重新出图）`);
           }
         } catch (err) {
           const msg = cleanErr(err);
-          setWorkspaceStatus(`重新设计失败：${msg}`);
+          projectStatus(proj, `重新设计失败：${msg}`);
           showToast(msg, 'error');
         } finally {
           refBusy.delete(busyKey);
@@ -3569,7 +3645,7 @@ function renderStep2(): void {
     });
 
     card.querySelector<HTMLButtonElement>(`[data-open-ref="${idx}"]`)?.addEventListener('click', () => {
-      if (localPath) void window.tkApi.openPath(localPath);
+      if (localPath) void revealFile(localPath);
     });
 
     grid.appendChild(card);
@@ -3588,12 +3664,16 @@ $('genAllRefsBtn').addEventListener('click', (e) => {
   const btn = e.currentTarget as HTMLButtonElement;
   void runAction(btn, `生成中 0/${missing.length}`, () =>
     trackManual(proj, '生成参考图', async () => {
-      for (let i = 0; i < missing.length; i += 1) {
-        if (btn.isConnected) btn.innerHTML = `<span class="spinner"></span> 生成中 ${i + 1}/${missing.length}`;
-        setWorkspaceStatus(`正在生成图 ${missing[i].index}（${i + 1}/${missing.length}）`, Date.now());
-        await generateRefForProject(proj, missing[i]);
-      }
-      setWorkspaceStatus('全部参考图已就绪，可以进入第 3 步');
+      await runReferenceBatch(
+        missing, proj.localRefFiles,
+        (job, canSubmit) => generateRefForProject(proj, job, canSubmit),
+        (done, total) => {
+          if (btn.isConnected) btn.innerHTML = `<span class="spinner"></span> 已完成 ${done}/${total}`;
+          projectStatus(proj, `参考图已完成 ${done}/${total}`, Date.now());
+        },
+        undefined, proj.serialRefs ? 1 : 2,
+      );
+      projectStatus(proj, '全部参考图已就绪，可以进入第 3 步');
     }),
   '全部参考图已生成');
 });
@@ -3690,7 +3770,7 @@ async function runL0QcForSegment(
   videoPath: string,
   promptText: string,
 ): Promise<L0QcResult | null> {
-  if (!videoPath) return null;
+  if (!videoPath) throw new Error('没有可检查的视频');
   try {
     const targetAspect = resolveTargetVideoAspect(proj);
     const qc = (await window.tkApi.media.l0qc({
@@ -3701,15 +3781,26 @@ async function runL0QcForSegment(
         expectSpeech: segHasExpectedSpeech(seg, promptText),
       },
     })) as L0QcResult;
+    if (!qc?.metrics || !['pass', 'warn', 'fail'].includes(qc.level)) throw new Error('未取得检查结果');
     if (!proj.l0QcBySeg) proj.l0QcBySeg = {};
     proj.l0QcBySeg[seg.index] = qc;
     return qc;
-  } catch {
-    return null;
+  } catch (error) {
+    if (proj.l0QcBySeg) delete proj.l0QcBySeg[seg.index];
+    throw new Error('视频检查失败，' + cleanErr(error));
+  }
+}
+
+function assertSafeSegment(seg: CompiledSegment, prompt: string): void {
+  const error = seg.precheck?.errors.find(e => e.code === 'SPEECH_OVERFLOW' || e.code === 'SYNTAX_UNRESOLVED_PLACEHOLDER');
+  if (error) throw new Error(`第 ${seg.index} 段：${error.detail}`);
+  if (prompt.includes('subject_definitions:') && /(?<![A-Za-z0-9_])(?:char|prod|scene|prop|obj|person|product)_[A-Za-z0-9_]+/i.test(prompt.replace(/<d>[\s\S]*?<\/d>/g, ''))) {
+    throw new Error(`第 ${seg.index} 段存在未替换的主体编号`);
   }
 }
 
 async function generateSegmentVideoForProject(proj: ProjectRecord, seg: CompiledSegment, promptText: string): Promise<void> {
+  assertSafeSegment(seg, promptText);
   const busyKey = `${proj.jobId}|${seg.index}`;
   segBusy.set(busyKey, { text: '正在生成视频', since: Date.now() });
   refreshStepIfShowing(proj, 3);
@@ -3754,7 +3845,9 @@ async function generateSegmentVideoForProject(proj: ProjectRecord, seg: Compiled
     // 保存后自动运行本地纯 FFmpeg L0 确定性硬质检（0 成本、无大模型）
     segBusy.set(busyKey, { text: '正在本地检查视频…', since: Date.now() });
     refreshStepIfShowing(proj, 3);
-    await runL0QcForSegment(proj, seg, res.localPath, promptText);
+    await runL0QcForSegment(proj, seg, res.localPath, promptText).catch(err => {
+      showToast(`「${proj.title}」第 ${seg.index} 段已保存，${cleanErr(err)}`, 'error');
+    });
 
     const segCount = compiledCache.get(proj.jobId)?.segments.length || 1;
     if (Object.keys(proj.generatedSegVideos).length >= segCount) {
@@ -3775,7 +3868,7 @@ function renderL0QcBoxHtml(qc: L0QcResult | undefined, locked: boolean, busy: bo
       <div class="l0-qc-box">
         <div class="row-between">
           <span class="tag">尚未检查</span>
-          <button class="btn sm" id="recheckL0QcBtn" ${busy ? 'disabled' : ''}>检查视频</button>
+          <button class="btn sm" id="recheckL0QcBtn" ${busy || locked ? 'disabled' : ''}>检查视频</button>
         </div>
       </div>`;
   }
@@ -3793,7 +3886,7 @@ function renderL0QcBoxHtml(qc: L0QcResult | undefined, locked: boolean, busy: bo
           <span class="muted">${qc.issues.length ? `${qc.issues.length} 项问题` : '音画/时长/闪帧检测全部通过'}</span>
         </div>
         <div class="row" style="gap:6px">
-          <button class="btn sm" id="recheckL0QcBtn" ${busy ? 'disabled' : ''}>↻ 重测</button>
+          <button class="btn sm" id="recheckL0QcBtn" ${busy || locked ? 'disabled' : ''}>↻ 重测</button>
           <button class="btn sm ${qc.level === 'fail' ? 'danger' : qc.level === 'warn' ? 'ai' : ''}" id="qcReshootSegBtn" ${busy || locked ? 'disabled' : ''}>重新生成</button>
         </div>
       </div>
@@ -4064,7 +4157,7 @@ function renderStep3(): void {
             ${
               versions.length > 1
                 ? versions
-                    .map((vp, i) => `<button class="btn sm ${vp === currentVid ? 'white' : ''}" data-pick-ver="${i}">第 ${i + 1} 版</button>`)
+                    .map((vp, i) => `<button class="btn sm ${vp === currentVid ? 'white' : ''}" data-pick-ver="${i}" ${locked ? 'disabled' : ''}>第 ${i + 1} 版</button>`)
                     .join('')
                 : ''
             }
@@ -4086,6 +4179,16 @@ function renderStep3(): void {
     </div>
   `;
 
+  const draftKey = `${proj.jobId}|${seg.index}`;
+  const instructionInput = document.getElementById('aiAdjustInstruction') as HTMLInputElement | null;
+  const langInput = document.getElementById('aiAdjustLangSelect') as HTMLSelectElement | null;
+  if (instructionInput && langInput) {
+    const draft = adjustDrafts.get(draftKey);
+    instructionInput.value = draft?.instruction || '';
+    langInput.value = draft?.lang || '';
+    const remember = () => adjustDrafts.set(draftKey, { instruction: instructionInput.value, lang: langInput.value });
+    instructionInput.oninput = langInput.onchange = remember;
+  }
   const preview = ws.querySelector('video');
   if (preview) preview.currentTime = previewTimes.get(preview.src) || 0;
   // 若本段尚无历史记录，自动写入编译基线版，方便首次手动修改后立即支持回退
@@ -4095,9 +4198,10 @@ function renderStep3(): void {
   }
 
   let livePromptText = promptText;
+  let editorDirty = false;
   const richEditor = document.getElementById('segPromptEditor') as HTMLDivElement | null;
   const getCurrentH3Prompt = (): string => {
-    if (richEditor && richEditor.isConnected) {
+    if (editorDirty && richEditor && richEditor.isConnected) {
       livePromptText = serializePromptEditor(richEditor);
     }
     return livePromptText;
@@ -4108,7 +4212,7 @@ function renderStep3(): void {
     btn.addEventListener('click', () => {
       const next = btn.dataset.step3View === 'h3' ? 'h3' : 'clean';
       if (next === step3PromptViewMode) return;
-      if (richEditor && richEditor.isConnected) {
+      if (editorDirty && richEditor && richEditor.isConnected) {
         const cur = serializePromptEditor(richEditor);
         if (cur.trim() && cur !== promptText) {
           if (!proj.customPrompts) proj.customPrompts = {};
@@ -4140,6 +4244,7 @@ function renderStep3(): void {
     });
 
     richEditor.addEventListener('input', () => {
+      editorDirty = true;
       const val = serializePromptEditor(richEditor);
       livePromptText = val;
       if (!proj.customPrompts) proj.customPrompts = {};
@@ -4157,6 +4262,7 @@ function renderStep3(): void {
     });
 
     richEditor.addEventListener('blur', () => {
+      if (!editorDirty) return;
       const val = serializePromptEditor(richEditor);
       livePromptText = val;
       if (val === lastCommittedText) return;
@@ -4284,6 +4390,7 @@ function renderStep3(): void {
       showToast('请先输入微调指令，或选择要切换的目标语言', 'error');
       return;
     }
+    adjustDrafts.set(draftKey, { instruction, lang: targetLang });
     const curPrompt = getCurrentH3Prompt();
     void runAction(ev.currentTarget as HTMLButtonElement, 'AI 改词中', () =>
       trackManual(proj, `AI 微调第 ${seg.index} 段提示词`, async () => {
@@ -4305,7 +4412,8 @@ function renderStep3(): void {
         pushPromptHistory(proj, seg.index, 'ai', adjusted, note);
         await saveProject(proj);
         refreshCreditsSoon();
-        renderStep3();
+        adjustDrafts.delete(draftKey);
+        refreshStepIfShowing(proj, 3);
         showToast(res?.summary ? `AI 改词完成：${res.summary}` : 'AI 改词完成并已存入历史');
       }),
     );
@@ -4320,14 +4428,16 @@ function renderStep3(): void {
     void saveProject(proj).then(() => { renderStep3(); showToast('已更新当前项目的视频模型'); });
   });
 
-  $('copySegPromptBtn').addEventListener('click', () => {
+  $('copySegPromptBtn').addEventListener('click', (ev) => {
+    void runAction(ev.currentTarget as HTMLButtonElement, '复制中', async () => {
     if (step3PromptViewMode === 'clean') {
-      void navigator.clipboard.writeText(cleanModel.plainText);
+      await navigator.clipboard.writeText(cleanModel.plainText);
       showToast('纯净分镜提示词已复制');
     } else {
-      void navigator.clipboard.writeText(getCurrentH3Prompt());
+      await navigator.clipboard.writeText(getCurrentH3Prompt());
       showToast('H3 提示词已复制');
     }
+    });
   });
 
   const triggerGenerateCurrentSeg = (): void => {
@@ -4335,7 +4445,7 @@ function renderStep3(): void {
     if (!confirmPrecheckIfErrors(compiled, [seg])) return;
     const text = getCurrentH3Prompt();
     void trackManual(proj, `生成第 ${seg.index} 段视频`, async () => {
-      setWorkspaceStatus(`正在生成第 ${seg.index} 段视频`, Date.now());
+      projectStatus(proj, `正在生成第 ${seg.index} 段视频`, Date.now());
       try {
         await generateSegmentVideoForProject(proj, seg, text);
         const qc = proj.l0QcBySeg?.[seg.index];
@@ -4345,12 +4455,12 @@ function renderStep3(): void {
             : qc.level === 'warn'
               ? `（需要注意：${qc.issues[0]?.message || '请查看明细'}）`
               : `（发现异常：${qc.issues[0]?.message || '建议重拍'}）`
-          : '';
-        setWorkspaceStatus(`第 ${seg.index} 段视频已生成 ${qcMsg}`);
-        showToast(`第 ${seg.index} 段已生成${qcMsg}`, qc?.level === 'fail' ? 'error' : 'info');
+          : '（检查失败，请重测）';
+        projectStatus(proj, `第 ${seg.index} 段视频已生成 ${qcMsg}`);
+        showToast(`第 ${seg.index} 段已生成${qcMsg}`, !qc || qc.level === 'fail' ? 'error' : 'info');
       } catch (err) {
         const msg = cleanErr(err);
-        setWorkspaceStatus(`第 ${seg.index} 段生成失败：${msg}`);
+        projectStatus(proj, `第 ${seg.index} 段生成失败：${msg}`);
         showToast(msg, 'error');
       }
     });
@@ -4359,28 +4469,40 @@ function renderStep3(): void {
   $('genCurrentSegBtn').addEventListener('click', triggerGenerateCurrentSeg);
   document.getElementById('qcReshootSegBtn')?.addEventListener('click', triggerGenerateCurrentSeg);
   document.getElementById('recheckL0QcBtn')?.addEventListener('click', async (ev) => {
-    if (!currentVid) return;
-    await runAction(ev.currentTarget as HTMLButtonElement, '检测中', async () => {
-      await runL0QcForSegment(proj, seg, currentVid, getCurrentH3Prompt());
-      await saveProject(proj);
-      renderStep3();
-    }, '视频检查已更新');
+    if (!currentVid || !guardManual(proj)) return;
+    await runAction(ev.currentTarget as HTMLButtonElement, '检测中', () =>
+      trackManual(proj, '正在检查视频', async () => {
+        try {
+          await runL0QcForSegment(proj, seg, currentVid, getCurrentH3Prompt());
+        } finally {
+          await saveProject(proj);
+        }
+      }), '视频检查已更新');
   });
 
   ws.querySelectorAll<HTMLButtonElement>('[data-pick-ver]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const i = Number(btn.dataset.pickVer);
-      if (!versions[i]) return;
-      proj.generatedSegVideos[seg.index] = versions[i];
-      await runL0QcForSegment(proj, seg, versions[i], getCurrentH3Prompt());
-      await saveProject(proj);
-      renderStep3();
-      showToast(`已切换为第 ${i + 1} 版`);
+      if (!versions[i] || versions[i] === currentVid || !guardManual(proj)) return;
+      await runAction(btn, '切换中', () => trackManual(proj, '正在检查所选版本', async () => {
+        const oldQc = proj.l0QcBySeg?.[seg.index];
+        try {
+          await runL0QcForSegment(proj, seg, versions[i], getCurrentH3Prompt());
+        } catch (err) {
+          if (oldQc && proj.l0QcBySeg) proj.l0QcBySeg[seg.index] = oldQc;
+          throw err;
+        }
+        proj.generatedSegVideos[seg.index] = versions[i];
+        proj.finalVideoPath = '';
+        proj.completedSteps = proj.completedSteps.filter(step => step < 4);
+        if (proj.status === 'completed') proj.status = 'draft';
+        await saveProject(proj);
+      }), `已切换为第 ${i + 1} 版`);
     });
   });
 
   document.getElementById('openSegFileBtn')?.addEventListener('click', () => {
-    if (currentVid) void window.tkApi.openPath(currentVid);
+    if (currentVid) void revealFile(currentVid);
   });
   document.getElementById('jumpStep4CmpBtn')?.addEventListener('click', () => {
     switchPage('step4');
@@ -4475,6 +4597,7 @@ $('confirmReswapBtn').addEventListener('click', (e) => {
       })) as { task_id: string };
       for (let i = 0; i < 120; i += 1) {
         const t = (await window.tkApi.cloud.getTask(created.task_id)) as {
+          cost_meta?: ProjectRecord['analysisUsage'];
           status: string;
           output: Record<string, unknown> | null;
           error_msg?: string;
@@ -4491,6 +4614,7 @@ $('confirmReswapBtn').addEventListener('click', (e) => {
           proj.productAngles = nextAngles;
           proj.cloudTaskId = created.task_id;
           proj.cloudOutput = t.output;
+          proj.analysisUsage = t.cost_meta;
           resetDownstreamForProject(proj);
           if (Array.isArray(t.output.ref_jobs)) {
             proj.refJobs = (t.output.ref_jobs as StoredRefJob[]).map((r, idx) => ({ ...r, index: Number(r.index || idx + 1) }));
@@ -4530,18 +4654,18 @@ $('genAllVideosBtn').addEventListener('click', (e) => {
   void runAction(btn, `并行生成 0/${missing.length}`, () =>
     trackManual(proj, `并行生成全部视频（${concurrency}路并发）`, async () => {
       let doneCount = 0;
-      setWorkspaceStatus(`开始并行生成 ${missing.length} 段视频（${concurrency} 路并发）…`, Date.now());
+      projectStatus(proj, `开始并行生成 ${missing.length} 段视频（${concurrency} 路并发）…`, Date.now());
       const poolRes = await runWithConcurrency(missing, concurrency, async (seg) => {
         await generateSegmentVideoForProject(proj, seg, getSegPromptText(proj, seg, fmt));
         doneCount += 1;
         if (btn.isConnected) btn.innerHTML = `<span class="spinner"></span> 并行生成 ${doneCount}/${missing.length}`;
-        setWorkspaceStatus(`并行生成视频中：已完成 ${doneCount}/${missing.length} 段`, Date.now());
+        projectStatus(proj, `并行生成视频中：已完成 ${doneCount}/${missing.length} 段`, Date.now());
       });
       if (poolRes.errors.length > 0) {
         const failedSegs = poolRes.errors.map((x) => `第 ${x.item.index} 段：${cleanErr(x.error)}`).join('；');
         throw new Error(`有 ${poolRes.errors.length} 段生成失败（${failedSegs}）`);
       }
-      setWorkspaceStatus('全部片段已生成，请检查结果后预览与导出');
+      projectStatus(proj, '全部片段已生成，请检查结果后预览与导出');
     }),
   '全部视频已生成');
 });
@@ -4560,9 +4684,17 @@ function renderStep4(): void {
   const proj = activeProject;
   const clips = manualComposeClips.length ? manualComposeClips : getOrderedProjectClips(proj);
   const statusBox = $('step4ComposeStatus');
-  if (proj.finalVideoPath) {
-    statusBox.innerHTML = `已合成成片：<strong>${escapeHtml(baseName(proj.finalVideoPath))}</strong> <button class="btn sm" id="revealFinalBtn" style="margin-left:8px">在文件夹中显示</button>`;
-    document.getElementById('revealFinalBtn')?.addEventListener('click', () => void window.tkApi.openPath(proj.finalVideoPath));
+  const missing = missingSegments(proj);
+  const manual = manualComposeClips.length > 0;
+  $('clipCoverage').textContent = manual ? `已手动选择 ${clips.length} 段，按选择顺序导出，不套用原片字幕。`
+    : missing.length ? `缺少第 ${missing.join('、')} 段。仅能导出已有片段，项目仍保留为未完成。` : '';
+  ($('exportJianyingSrtChk') as HTMLInputElement).disabled = manual;
+  if (!$('composeFinalBtn').classList.contains('is-busy')) $('composeFinalBtn').textContent = manual || missing.length ? '合成所选片段' : '合成 MP4';
+  if (manual) {
+    statusBox.textContent = '合成或导出将使用手动选择的片段，原项目进度保持不变。';
+  } else if (proj.finalVideoPath) {
+    statusBox.innerHTML = `${missing.length ? '已合成部分片段' : '已合成成片'}：<strong>${escapeHtml(baseName(proj.finalVideoPath))}</strong> <button class="btn sm" id="revealFinalBtn" style="margin-left:8px">在文件夹中显示</button>`;
+    document.getElementById('revealFinalBtn')?.addEventListener('click', () => void revealFile(proj.finalVideoPath));
   } else if (clips.length) {
     statusBox.textContent = `已有 ${clips.length} 段视频${manualComposeClips.length ? '（手动选的）' : ''}，可以合成最终成片或直接导出剪映草稿`;
   } else {
@@ -4574,7 +4706,7 @@ function renderStep4(): void {
     jyBox.hidden = false;
     jyBox.innerHTML = `已导出剪映草稿（纯视频无BGM）：<strong>${escapeHtml(baseName(proj.jianyingDraftDir))}</strong> <button class="btn sm" id="revealJianyingBtn" style="margin-left:8px">打开草稿文件夹</button>`;
     document.getElementById('revealJianyingBtn')?.addEventListener('click', () => {
-      if (proj.jianyingDraftDir) void window.tkApi.openPath(proj.jianyingDraftDir);
+      if (proj.jianyingDraftDir) void revealFile(proj.jianyingDraftDir);
     });
   } else {
     jyBox.hidden = true;
@@ -4590,7 +4722,7 @@ function renderStep4(): void {
     leftVid.removeAttribute('src');
     leftVid.load();
   }
-  const rightPath = proj.finalVideoPath || clips[0] || '';
+  const rightPath = (manual ? clips[0] : proj.finalVideoPath || clips[0]) || '';
   if (rightPath) {
     const rUrl = toFileUrl(rightPath);
     if (rightVid.src !== rUrl) rightVid.src = rUrl;
@@ -4604,8 +4736,9 @@ function renderStep4(): void {
 }
 
 $('pickManualClipsBtn').addEventListener('click', async () => {
+  const owner = activeProject;
   const picked = (await window.tkApi.pickVideos()) as string[];
-  if (picked?.length) {
+  if (owner === activeProject && currentPage === 'step4' && picked?.length) {
     manualComposeClips = picked;
     renderStep4();
     showToast(`已手动选择 ${picked.length} 段视频（按选择顺序拼接）`);
@@ -4616,9 +4749,21 @@ async function composeFinalForProject(proj: ProjectRecord, overrideClips?: strin
   const clips = overrideClips?.length ? overrideClips : getOrderedProjectClips(proj);
   if (!clips.length) throw new Error('没有可以合成的视频片段');
   const res = (await window.tkApi.media.composeFinal({ workDir: proj.workDir, segmentVideos: clips })) as { outputPath: string };
+  if (overrideClips?.length) {
+    if (activeProject === proj && currentPage === 'step4') {
+      ($('cmpRightVideo') as HTMLVideoElement).src = toFileUrl(res.outputPath);
+      $('step4ComposeStatus').textContent = '手动片段已合成，文件已保存到项目目录';
+    }
+    return res.outputPath;
+  }
   proj.finalVideoPath = res.outputPath;
-  markStepDone(proj, 4);
-  proj.status = 'completed';
+  if (missingSegments(proj).length) {
+    proj.completedSteps = proj.completedSteps.filter(step => step < 4);
+    proj.status = 'draft';
+  } else {
+    markStepDone(proj, 4);
+    proj.status = 'completed';
+  }
   proj.currentStep = 4;
   await saveProject(proj);
   refreshStepIfShowing(proj, 4);
@@ -4628,18 +4773,21 @@ async function composeFinalForProject(proj: ProjectRecord, overrideClips?: strin
 $('composeFinalBtn').addEventListener('click', (e) => {
   const proj = activeProject;
   if (!guardManual(proj)) return;
+  const partial = missingSegments(proj).length || manualComposeClips.length;
+  if (!manualComposeClips.length && !getOrderedProjectClips(proj).length) return showToast('请先生成或导入视频片段', 'error');
+  if (partial && !manualComposeClips.length && !window.confirm('仍有未生成的片段，只合成现有片段吗？')) return;
   void runAction(e.currentTarget as HTMLButtonElement, '合成中', () =>
     trackManual(proj, '合成成片', async () => {
       $('step4ComposeStatus').innerHTML = `<span class="spinner"></span> 正在统一音量并拼接…`;
       try {
         const outPath = await composeFinalForProject(proj, manualComposeClips);
-        void window.tkApi.openPath(outPath);
+        if (activeProject === proj && currentPage === 'step4') void revealFile(outPath);
       } catch (err) {
-        $('step4ComposeStatus').textContent = `合成失败：${cleanErr(err)}`;
-        throw err;
+        if (activeProject === proj && currentPage === 'step4') $('step4ComposeStatus').textContent = `合成失败：${cleanErr(err)}`;
+        throw new Error(`「${proj.title}」合成失败，${cleanErr(err)}`);
       }
     }),
-  '成片已合成');
+  partial ? `「${proj.title}」片段已合成` : `「${proj.title}」成片已合成`);
 });
 
 async function runExportJianyingForActive(btn: HTMLButtonElement, customRootDir?: string): Promise<void> {
@@ -4650,7 +4798,14 @@ async function runExportJianyingForActive(btn: HTMLButtonElement, customRootDir?
     showToast('没有可导出的视频片段，请先在第 3 步生成或手动选片段', 'error');
     return;
   }
-  const includeSrt = Boolean(($('exportJianyingSrtChk') as HTMLInputElement)?.checked);
+  const segments = compiledCache.get(proj.jobId)?.segments || [];
+  const clipRanges = segments.filter(s => proj.generatedSegVideos[s.index]).sort((a,b) => a.index - b.index)
+    .map(s => ({ start: s.source_start, end: s.source_end }));
+  const includeSrt = !manualComposeClips.length && ($('exportJianyingSrtChk') as HTMLInputElement).checked;
+  if (includeSrt && (clipRanges.length !== clips.length || clipRanges.some(r => !(r.end > r.start)))) {
+    showToast('无法匹配字幕时间，请取消字幕选项后导出', 'error');
+    return;
+  }
   const fa = (proj.cloudOutput?.final_analysis || {}) as Record<string, unknown>;
   const audioTimeline = Array.isArray(fa.audio_timeline) ? (fa.audio_timeline as Array<Record<string, unknown>>) : [];
   const swap = (proj.cloudOutput?.swap_adaptation || null) as { dialogue_replacements?: Array<Record<string, unknown>> } | null;
@@ -4663,7 +4818,8 @@ async function runExportJianyingForActive(btn: HTMLButtonElement, customRootDir?
         draftRootDir: customRootDir || '',
         videoClips: clips,
         includeSrt,
-        audioTimeline,
+        clipRanges: includeSrt ? clipRanges : undefined,
+        audioTimeline: audioTimeline.filter(l => l.include_in_dialogue !== false),
         dialogueReplacements: swap?.dialogue_replacements || [],
       })) as {
         draftName: string;
@@ -4675,8 +4831,8 @@ async function runExportJianyingForActive(btn: HTMLButtonElement, customRootDir?
       };
       proj.jianyingDraftDir = res.draftDir;
       await saveProject(proj);
-      renderStep4();
-      void window.tkApi.openPath(res.draftDir);
+      refreshStepIfShowing(proj, 4);
+      if (activeProject === proj && currentPage === 'step4') void revealFile(res.draftDir);
       const srtHint = res.srtPath ? `（含 ${res.srtCueCount || 0} 条字幕 .srt）` : '';
       showToast(`已导出纯视频剪映草稿「${res.draftName}」${srtHint}`);
     }),
@@ -4689,8 +4845,9 @@ $('exportJianyingBtn').addEventListener('click', (e) => {
 
 $('exportJianyingPickDirBtn').addEventListener('click', async (e) => {
   const btn = e.currentTarget as HTMLButtonElement;
+  const owner = activeProject;
   const pickedDir = (await window.tkApi.pickDirectory()) as string | null;
-  if (!pickedDir) return;
+  if (!pickedDir || activeProject !== owner || currentPage !== 'step4') return;
   void runExportJianyingForActive(btn, pickedDir);
 });
 
@@ -4708,7 +4865,7 @@ function applyCompareAudioMode(): void {
 
 function updateCmpClock(): void {
   const dur = Math.max(cmpLeft.duration || 0, cmpRight.duration || 0, 0.01);
-  const cur = cmpRight.src ? cmpRight.currentTime : cmpLeft.currentTime;
+  const cur = Math.max(cmpRight.currentTime || 0, cmpLeft.currentTime || 0);
   $('cmpTimeDisplay').textContent = `${fmtMMSS(cur)} / ${fmtMMSS(dur)}`;
   cmpScrubber.value = String(Math.min(1000, Math.round((cur / dur) * 1000)));
 }
@@ -4731,12 +4888,21 @@ function playBoth(): void {
   const rate = Number(($('cmpSpeed') as HTMLSelectElement).value || 1);
   cmpLeft.playbackRate = rate;
   cmpRight.playbackRate = rate;
-  if (cmpLeft.src) void cmpLeft.play().catch(() => undefined);
-  if (cmpRight.src) void cmpRight.play().catch(() => undefined);
-  startDriftLoop();
+  const players = [cmpLeft, cmpRight].filter(v => v.src);
+  if (!players.length) return showToast('请先选择要播放的视频', 'error');
+  const ticket = ++playSequence;
+  void Promise.all(players.map(v => v.play())).then(() => {
+    if (ticket === playSequence) startDriftLoop();
+  }).catch(err => {
+    if (ticket !== playSequence || currentPage !== 'step4') return;
+    pauseBoth();
+    showToast('对比播放失败，请检查文件或将窗口移到前台重试。' + cleanErr(err), 'error');
+  });
 }
 
+let playSequence = 0;
 function pauseBoth(): void {
+  playSequence++;
   cmpLeft.pause();
   cmpRight.pause();
 }
@@ -4994,40 +5160,46 @@ function renderProviderDetailPanel(): void {
     <div>${modelsHtml || '<div class="empty-box">还没有模型，点右上角添加</div>'}</div>
   `;
 
-  const persistProviderEdits = async (silent = true): Promise<void> => {
+  const persistProviderEdits = async (silent = true, workflow?: { filePath: string; fileName: string }): Promise<void> => {
+    const current = providersState.providers.find(p => p.id === prov.id);
+    if (!current) return;
+    const edited = structuredClone(current);
+    if (workflow) {
+      edited.workflowPath = workflow.filePath;
+      edited.workflowName = workflow.fileName;
+    }
     const urlEl = document.getElementById('provBaseUrlInput') as HTMLInputElement | null;
     const keyEl = document.getElementById('provApiKeyInput') as HTMLInputElement | null;
     const appEl = document.getElementById('provAppIdInput') as HTMLInputElement | null;
-    if (urlEl) prov.baseUrl = urlEl.value.trim();
-    if (keyEl) prov.apiKey = keyEl.value.trim();
-    if (appEl) prov.appId = appEl.value.trim();
-    if (prov.nodeMappings) {
+    if (urlEl) edited.baseUrl = urlEl.value.trim();
+    if (keyEl) edited.apiKey = keyEl.value.trim();
+    if (appEl) edited.appId = appEl.value.trim();
+    if (edited.nodeMappings) {
       panel.querySelectorAll<HTMLInputElement>('[data-map-node]').forEach((inp) => {
-        const m = prov.nodeMappings?.[Number(inp.dataset.mapNode)];
+        const m = edited.nodeMappings?.[Number(inp.dataset.mapNode)];
         if (m) m.nodeId = inp.value.trim();
       });
       panel.querySelectorAll<HTMLInputElement>('[data-map-field]').forEach((inp) => {
-        const m = prov.nodeMappings?.[Number(inp.dataset.mapField)];
+        const m = edited.nodeMappings?.[Number(inp.dataset.mapField)];
         if (m) m.field = inp.value.trim();
       });
     }
-    providersState = (await window.tkApi.providers.save(providersState as unknown as Record<string, unknown>)) as ProvidersState;
+    providersState = (await window.tkApi.providers.save({ ...providersState, providers: providersState.providers.map(p => p.id === edited.id ? edited : p) })) as ProvidersState;
     syncModelSelectors();
     if (!silent) showToast('已保存');
   };
 
   panel.querySelectorAll('input').forEach((inp) => {
-    inp.addEventListener('change', () => void persistProviderEdits(false));
+    inp.addEventListener('change', () => void persistProviderEdits(false).catch(err => showToast('设置保存失败，' + cleanErr(err), 'error')));
   });
 
   document.getElementById('pickComfyWorkflowBtn')?.addEventListener('click', async () => {
     const picked = (await window.tkApi.pickWorkflowFile()) as { filePath: string; fileName: string } | null;
     if (!picked) return;
-    prov.workflowPath = picked.filePath;
-    prov.workflowName = picked.fileName;
-    await persistProviderEdits();
-    renderSettingsPage();
-    showToast(`已载入工作流：${picked.fileName}`);
+    await runAction($('pickComfyWorkflowBtn') as HTMLButtonElement, '保存中', async () => {
+      await persistProviderEdits(true, picked);
+      renderSettingsPage();
+    }, `已载入工作流：${picked.fileName}`);
   });
 
   document.getElementById('fetchRhNodesBtn')?.addEventListener('click', (e) => {
@@ -5121,12 +5293,15 @@ $('confirmAddModelBtn').addEventListener('click', async () => {
   }
   const dialect: PromptDialect =
     prov.category === 'video' ? ((($('newModelDialectInput') as HTMLSelectElement).value as PromptDialect) || 'minimax_h3') : 'img';
-  prov.models.push({ id, name, kind: prov.category, dialect, meta: '手动添加的模型' });
-  providersState = (await window.tkApi.providers.save(providersState as unknown as Record<string, unknown>)) as ProvidersState;
-  $('addModelModal').hidden = true;
-  syncModelSelectors();
-  renderSettingsPage();
-  showToast(`已添加模型：${name}`);
+  await runAction($('confirmAddModelBtn') as HTMLButtonElement, '保存中', async () => {
+    const next = structuredClone(providersState);
+    next.providers.find(p => p.id === prov.id)!.models.push({ id, name, kind: prov.category, dialect, meta: '手动添加的模型' });
+    providersState = (await window.tkApi.providers.save(next as unknown as Record<string, unknown>)) as ProvidersState;
+    $('addModelModal').hidden = true;
+    syncModelSelectors();
+    renderSettingsPage();
+    showToast(`已添加模型：${name}`);
+  });
 });
 
 function fillProtocolOptions(cat: ModelCategory): void {
@@ -5187,31 +5362,34 @@ $('confirmAddProviderBtn').addEventListener('click', async () => {
           ? 'seedance_25'
           : 'minimax_h3';
 
-  providersState.providers.push({
-    id,
-    category,
-    group: 'custom',
-    engineType,
-    name,
-    badge: '自定义',
-    isOfficial: false,
-    protocol,
-    baseUrl,
-    apiKey,
-    statusText: '你手动添加的接口，Key 只加密存在本机',
-    models: [{ id: modelId, name: modelName, kind: category, dialect, meta: '自定义接口直连' }],
-  });
-  const newKey = `${id}::${modelId}`;
-  if (category === 'image') providersState.activeImageKey = newKey;
-  else providersState.activeVideoKey = newKey;
-  providersState = (await window.tkApi.providers.save(providersState as unknown as Record<string, unknown>)) as ProvidersState;
+  await runAction($('confirmAddProviderBtn') as HTMLButtonElement, '保存中', async () => {
+    const next = structuredClone(providersState);
+    next.providers.push({
+      id,
+      category,
+      group: 'custom',
+      engineType,
+      name,
+      badge: '自定义',
+      isOfficial: false,
+      protocol,
+      baseUrl,
+      apiKey,
+      statusText: '你手动添加的接口，Key 只加密存在本机',
+      models: [{ id: modelId, name: modelName, kind: category, dialect, meta: '自定义接口直连' }],
+    });
+    const newKey = `${id}::${modelId}`;
+    if (category === 'image') next.activeImageKey = newKey;
+    else next.activeVideoKey = newKey;
+    providersState = (await window.tkApi.providers.save(next as unknown as Record<string, unknown>)) as ProvidersState;
 
-  $('addProviderModal').hidden = true;
-  settingsCategory = category;
-  selectedProviderId = id;
-  syncModelSelectors();
-  renderSettingsPage();
-  showToast(`已添加并启用「${name}」`);
+    $('addProviderModal').hidden = true;
+    settingsCategory = category;
+    selectedProviderId = id;
+    syncModelSelectors();
+    renderSettingsPage();
+    showToast(`已添加并启用「${name}」`);
+  });
 });
 
 // ---------------- 启动 ----------------

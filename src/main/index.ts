@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CloudApiClient } from './services/cloudApi';
+import { analysisKeys, fingerprint } from './services/analysisKeys';
 import {
   buildDialogueOverride,
   compileAndPrecheckStoryboard,
@@ -160,9 +161,8 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('shell:openPath', async (_e, targetPath: string) => {
-    if (targetPath && fs.existsSync(targetPath)) {
-      await shell.showItemInFolder(targetPath);
-    }
+    if (!targetPath || !fs.existsSync(targetPath)) throw new Error('文件或目录已移动或删除，请检查保存位置');
+    shell.showItemInFolder(targetPath);
     return true;
   });
 
@@ -209,7 +209,9 @@ function registerIpc(): void {
   ipcMain.handle('media:prepare', async (_e, sourceVideoPath: string) => {
     const jobId = `proj_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
     const workDir = path.join(getProjectsRoot(), jobId);
-    const prep = await prepareLocalMedia(sourceVideoPath, path.join(workDir, '00_prep'));
+    const [prep, sourceHash] = await Promise.all([
+      prepareLocalMedia(sourceVideoPath, path.join(workDir, '00_prep')), fingerprint(sourceVideoPath),
+    ]);
     const shots = await detectShotCuts(prep.proxyVideoPath);
     // Cover-flash auto-skip: if neural cut detects Shot 1 <= 0.28s (platform cover thumbnail flash),
     // replace first_frame.jpg with Shot 2's real opening frame before uploading to cloud.
@@ -232,6 +234,7 @@ function registerIpc(): void {
       jobId,
       workDir,
       sourceVideoPath,
+      sourceHash,
       prep,
       shots,
       coverFlashSkipped,
@@ -245,6 +248,8 @@ function registerIpc(): void {
       _e,
       args: {
         requestId: string;
+        sourceHash?: string;
+        forceNew?: boolean;
         tier: 'efficiency' | 'quality';
         durationSec: number;
         aspectRatio: string;
@@ -274,6 +279,22 @@ function registerIpc(): void {
         .slice(0, 4)
         .filter((imgPath): imgPath is string => Boolean(imgPath && fs.existsSync(imgPath)));
 
+      const keys = await analysisKeys(args, validImages);
+      if (keys && !args.forceNew) {
+        const hit = await cloud.reuseAnalysis({ request_id: requestId, ...keys });
+        if (hit.task_id) return hit;
+        if (hit.parent_task_id && (args.swapProductName.trim() || validImages.length)) {
+          const [first, ...products] = await Promise.all([
+            args.firstFramePath ? uploadImageFresh(args.firstFramePath) : '', ...validImages.map(uploadImageFresh),
+          ]);
+          return cloud.submitReswapTask(hit.parent_task_id, {
+            ...keys, request_id: requestId, swap_product_name: args.swapProductName.trim() || '目标商品',
+            swap_product_note: args.swapProductNote, image_oss_keys: products,
+            frame_oss_keys: first ? [first] : [], product_angles: args.productAngles || [],
+            target_language: args.targetLanguage === 'follow' ? '' : args.targetLanguage,
+          });
+        }
+      }
       // Bounded parallel OSS uploads (max 4 concurrent) while strictly preserving key ordering
       const uploadTasks: Array<() => Promise<void>> = [];
       let audioOssKey = '';
@@ -316,6 +337,7 @@ function registerIpc(): void {
       );
       const targetLang = String(args.targetLanguage || '').trim();
       return cloud.submitPackTask({
+        ...keys,
         request_id: requestId,
         tier: args.tier,
         duration_sec: args.durationSec,
@@ -536,6 +558,7 @@ function registerIpc(): void {
         videoClips: string[];
         includeSrt?: boolean;
         audioTimeline?: SrtTimelineEntry[];
+        clipRanges?: Array<{ start: number; end: number }>;
         dialogueReplacements?: Array<Record<string, unknown>>;
       },
     ) => {
@@ -549,6 +572,7 @@ function registerIpc(): void {
         videoClips: args.videoClips,
         includeSrt: Boolean(args.includeSrt),
         audioTimeline: args.audioTimeline || [],
+        clipRanges: args.clipRanges,
         dialogueTransform: buildDialogueOverride(args.dialogueReplacements || []),
       });
     },

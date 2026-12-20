@@ -6,7 +6,7 @@ export interface AsyncSemaphore {
 
 /**
  * Process-wide async semaphore to bound total concurrent Official Pool media jobs
- * across multiple batch projects (matching Seoul OFFICIAL_MEDIA_PER_USER_CONCURRENCY=2).
+ * across multiple batch projects.
  */
 export function createSemaphore(maxConcurrency: number): AsyncSemaphore {
   const limit = Math.max(1, Math.floor(maxConcurrency || 1));
@@ -21,13 +21,13 @@ export function createSemaphore(maxConcurrency: number): AsyncSemaphore {
     await new Promise<void>((resolve) => {
       waiters.push(resolve);
     });
-    active += 1;
   };
 
   const release = (): void => {
-    active = Math.max(0, active - 1);
+    // Hand the occupied slot directly to the next waiter.
     const next = waiters.shift();
     if (next) next();
+    else active -= 1;
   };
 
   return {
@@ -56,11 +56,11 @@ export interface ConcurrencyPoolResult<T> {
 
 /**
  * Resolve safe per-project video generation concurrency:
- * - Official Studio Pool is pinned to 2 (matching Seoul OFFICIAL_MEDIA_PER_USER_CONCURRENCY=2)
+ * - Official Studio Pool supports up to 10 concurrent media tasks.
  * - BYOK providers default to 2 (optionally configurable up to 3)
  */
 export function resolveVideoConcurrency(isOfficial: boolean, byokLimit = 2): number {
-  if (isOfficial) return 2;
+  if (isOfficial) return 10;
   return Math.max(1, Math.min(3, Math.round(byokLimit || 2)));
 }
 
@@ -103,4 +103,31 @@ export async function runWithConcurrency<T>(
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
   return { completed, errors, stoppedEarly };
+}
+
+// Stop scheduling after a failure, but let already submitted images finish and save.
+export async function runReferenceBatch<T extends { index: number }>(
+  jobs: T[],
+  files: Record<number, string>,
+  generate: (job: T, canSubmit: () => boolean) => Promise<void>,
+  progress: (done: number, total: number) => void,
+  paused: () => boolean = () => false,
+  concurrency: 1 | 2 = 2,
+): Promise<void> {
+  const missing = jobs.filter(job => !files[job.index]);
+  if (!missing.length) return;
+  let done = jobs.length - missing.length;
+  let failed = false;
+  const canSubmit = () => !failed && !paused();
+  progress(done, jobs.length);
+  const result = await runWithConcurrency(missing, concurrency, async job => {
+    try {
+      await generate(job, canSubmit);
+      if (files[job.index]) progress(++done, jobs.length);
+    } catch (err) {
+      failed = true;
+      throw err;
+    }
+  }, { shouldStop: () => !canSubmit() });
+  if (result.errors.length) throw result.errors[0].error;
 }

@@ -125,6 +125,7 @@
                     <label><input type="radio" name="mode" value="review" checked>出参考图后暂停确认</label>
                     <label><input type="radio" name="mode" value="manual">仅逐步准备</label>
                   </fieldset>
+                  <label><input type="checkbox" id="serialRefs"> 本项目参考图逐张生成（默认同时生成 2 张）</label>
                   <div class="row mt-8">
                     <select id="tierSelect">
                       <option value="efficiency">标准分析（前30秒5积分，之后每15秒加3积分，不足向上取整）</option>
@@ -227,8 +228,8 @@
               <button class="subtab" data-s1tab="people">人物信息</button>
               <button class="subtab" data-s1tab="swap">换品改动</button>
             </div>
-            <span class="muted" id="step1AnalyzeStatus"></span>
           </div>
+          <div class="muted mt-8" id="step1AnalyzeStatus"></div>
           <div id="step1DetailBody" class="mt-12">
             <div class="empty-box">点击左侧「分析原片」，自动提取画面镜头、原声台词和人物设定</div>
           </div>
@@ -306,6 +307,7 @@
             <button class="btn ai" id="composeFinalBtn">合成 MP4</button>
           </div>
         </div>
+        <div class="muted mt-8" id="clipCoverage" role="status"></div>
         <div class="card-subtle mt-12" id="step4ComposeStatus">等待合成成片...</div>
         <div class="card-subtle mt-8" id="step4JianyingStatus" hidden></div>
       </div>
@@ -431,7 +433,7 @@
     <div class="metric-row mt-12">
       <div class="metric-box"><div class="muted">可用积分</div><div class="metric-val" id="modalBalanceCredits" style="color:#fde68a">0</div></div>
       <div class="metric-box"><div class="muted">冻结中</div><div class="metric-val" id="modalFrozenCredits">0</div></div>
-      <div class="metric-box"><div class="muted">参考扣费</div><div class="metric-val" style="font-size:12px">分析10 · 图5 · 视20</div></div>
+      <div class="metric-box"><div class="muted">参考扣费</div><div class="metric-val" style="font-size:12px">分析前 30 秒 5 积分，超出每 15 秒加 3 积分，不足 15 秒按 15 秒计。生图 2 积分/张，视频 15 积分/段。</div></div>
     </div>
     <div class="row mt-16">
       <input type="text" id="redeemCodeInput" placeholder="输入卡密：TK-XXXX-XXXX-XXXX" style="flex:1" />
@@ -581,7 +583,7 @@
   </div>
 </div>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="./main.ts"></script>
 </body>
 </html>

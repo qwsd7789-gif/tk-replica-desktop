@@ -930,7 +930,7 @@ export class ProviderRegistry {
           resolution,
           ref_image_oss_keys: refKeys.slice(0, 9),
         })) as { job_id: string };
-        return this.pollOfficialMediaJob(args.cloud, created.job_id, destPath);
+        return this.pollOfficialMediaJob(args.cloud, created.job_id, destPath, 35);
       };
 
       const hasCachedKeys = Boolean(args.refOssKeys?.some(Boolean));
@@ -1283,9 +1283,12 @@ export class ProviderRegistry {
     cloud: CloudApiClient,
     jobId: string,
     destPath: string,
+    waitMinutes = 16,
   ): Promise<{ localPath: string; sizeBytes: number; ossKey?: string }> {
     let consecutiveNetErrors = 0;
-    for (let i = 0; i < 240; i += 1) {
+    // The cloud can poll a video for 30 minutes, plus queue and transfer time.
+    const deadline = Date.now() + waitMinutes * 60_000;
+    while (Date.now() < deadline) {
       let job: {
         status: string;
         download_url?: string | null;

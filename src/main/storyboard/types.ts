@@ -64,6 +64,7 @@ export interface StoryboardBundle {
 }
 
 export interface SpeechCatalogEntry {
+  language?: string;
   audio_id: string;
   start_time: string;
   end_time: string;

@@ -4,17 +4,17 @@
 
 ## 下载安装（无需配置环境）
 
-普通用户**无需安装 Node.js 或任何运行环境**，直接前往 [Releases 页面](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/tag/v0.5.1-beta.2) 下载对应安装包即可使用：
+普通用户**无需安装 Node.js 或任何运行环境**，直接前往 [Releases 页面](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/tag/v0.5.2) 下载对应安装包即可使用：
 
 | 机型 | 直接下载 | 建议系统 |
 | --- | --- | --- |
-| Mac · Apple 芯片（M 系列） | [TK-Replica-Studio-0.5.1-arm64.dmg](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.1-beta.2/TK-Replica-Studio-0.5.1-arm64.dmg) | macOS 14.0 或更高 |
-| Mac · Intel 处理器 | [TK-Replica-Studio-0.5.1-x64.dmg](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.1-beta.2/TK-Replica-Studio-0.5.1-x64.dmg) | macOS 13.4 或更高 |
-| 校验文件 | [SHA256SUMS](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.1-beta.2/SHA256SUMS) | 可选，用于核对文件完整性 |
+| Mac · Apple 芯片（M 系列） | [TK-Replica-Studio-0.5.2-arm64.dmg](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/TK-Replica-Studio-0.5.2-arm64.dmg) | macOS 14.0 或更高 |
+| Mac · Intel 处理器 | [TK-Replica-Studio-0.5.2-x64.dmg](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/TK-Replica-Studio-0.5.2-x64.dmg) | macOS 13.4 或更高 |
+| 校验文件 | [SHA256SUMS](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/SHA256SUMS) | 可选，用于核对文件完整性 |
 
 - **查看芯片类型**：点击屏幕左上角苹果图标 →「关于本机」，看「芯片」或「处理器」。
 - **安装方式**：打开下载的 `.dmg`，将 **TK Replica Studio** 拖入「应用程序」文件夹即可。
-- **首次打开提示**：当前 `v0.5.1-beta.2` 为测试版（未使用 Apple Developer ID 签名及公证），若 macOS 拦截提示无法打开，请到「系统设置 → 隐私与安全性」点击「仍要打开」。
+- **首次打开提示**：当前 `v0.5.2` 为测试版（未使用 Apple Developer ID 签名及公证），若 macOS 拦截提示无法打开，请到「系统设置 → 隐私与安全性」点击「仍要打开」。
 - **Intel 说明**：Intel 版已通过 Apple 芯片 Mac 上的 Rosetta 转译验证，尚未在 Intel 实机验证。
 
 ## 使用许可
@@ -29,6 +29,10 @@
 - 在「设置」里管理模型。新项目沿用创建时的模型，更换商品会创建副本。
 
 ## 官方积分计费
+
+同一账号再次导入相同原片且分析配置一致时，可复用已有分析。更换商品时可复用原片拆镜和转写。图片与视频生成另计。手动重新分析会重新计费。
+
+原片分析页显示各阶段耗时和模型返回的 Token 数。参考图默认同时生成两张，也可在新建项目的高级选项中选择逐张生成。
 
 | 操作 | 积分 |
 | --- | --- |

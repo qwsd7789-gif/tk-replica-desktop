@@ -180,7 +180,7 @@ export function extractSpeechCatalog(
 
   for (const item of timeline) {
     const atype = String(item?.type ?? '');
-    if (!['口播', '画外音', '旁白', '对白'].some((k) => atype.includes(k))) {
+    if (item.include_in_dialogue === false || /歌词|音乐|环境音|bgm|singing/i.test(atype) || !['口播', '画外音', '旁白', '对白'].some((k) => atype.includes(k))) {
       continue;
     }
     const raw = String(item?.content ?? '').trim();
@@ -200,6 +200,7 @@ export function extractSpeechCatalog(
       start_sec: startSec,
       end_sec: endSec,
       type: atype,
+      language: String(item.language || ''),
       default_mode: isVo ? 'vo' : 'sync',
       speaker: String(item?.speaker ?? ''),
       text: adapted,
@@ -228,6 +229,10 @@ function replaceSubjectPlaceholders(text: string, subjNumById: Record<string, nu
   }
   for (const [sid, num] of Object.entries(subjNumById)) {
     out = out.split(`{${sid}}`).join(`<Subject ${num}>`);
+    if (sid.includes('_')) {
+      const bare = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(sid)}(?![A-Za-z0-9_])`, 'g');
+      out = out.replace(bare, `<Subject ${num}>`);
+    }
   }
   out = out.replace(/\b(?:subtitles?|captions?|watermarks?)\b/gi, '');
   return out.replace(/\s{2,}/g, ' ').trim();
@@ -326,6 +331,23 @@ export function reconcileSpeechOwnership(
       }
     }
     ownerSegByAid[aid] = bestIdx !== null ? bestIdx : segments.length - 1;
+  }
+
+  // Shift a crossing voice-over only when the next segment has a clear opening.
+  for (const line of speechCatalog) {
+    let i = ownerSegByAid[line.audio_id];
+    const [start, end] = segBounds[i];
+    const length = line.end_sec - line.start_sec;
+    let needed = Math.max(0, line.start_sec - start) + length + 0.3;
+    if (needed > 15.00001 && ['画外音', '旁白'].includes(line.type) &&
+        line.start_sec < end && line.end_sec > end && length + 0.3 <= 15 &&
+        i + 1 < segments.length && Math.abs(segBounds[i + 1][0] - end) < 0.001 &&
+        !speechCatalog.some(other => other !== line && other.end_sec > end && other.start_sec < end + length + 0.3)) {
+      i += 1;
+      ownerSegByAid[line.audio_id] = i;
+      needed = length + 0.3;
+    }
+    segments[i].duration = Math.min(15, Math.max(segments[i].duration, Math.ceil(needed - 1e-5)));
   }
 
   // 2. Gather metadata & strip misplaced / duplicate speech_refs
@@ -489,7 +511,8 @@ export function compileSegmentH3(
 
   // 2) summary
   let sumAction = rstripChars(
-    replaceSubjectPlaceholders(seg.summary_action, subjNumById).trim(),
+    replaceSubjectPlaceholders(seg.summary_action, subjNumById)
+      .replace(/\{\{(a\d+)\}\}|\{(a\d+)\}/g, (token, a, b) => speechById[a || b] ? '' : token).trim(),
     '。.',
   );
   sumAction = sumAction.replace(
@@ -592,7 +615,7 @@ export function compileSegmentH3(
       const showTime = k === 1 ? relSec > 0.05 : relSec > shotCut + 0.15;
       const tTag = showTime ? `${fmtMmssMs(relSec)} ` : '';
 
-      const dTag = `<d>[${lang}] ${spoken}</d>`;
+      const dTag = `<d>[${entry.language ? normalizeLanguageTag(entry.language) : lang}] ${spoken}</d>`;
       const tokenDbl = `{{${aid}}}`;
       const tokenSgl = `{${aid}}`;
 
@@ -870,6 +893,13 @@ export function compileBundle(options: {
     const rawSeg = rawInputSegments[idx];
     const extraErrors: PrecheckIssue[] = [];
     const extraWarnings: PrecheckIssue[] = [];
+    for (const e of expectedSpeeches) {
+      const required = Math.max(0, e.start_sec - seg.source_start) + (e.end_sec - e.start_sec) + 0.3;
+      if (required > seg.duration + 1e-5) {
+        extraErrors.push({ code: 'SPEECH_OVERFLOW', severity: 'error', segment_index: segIdx,
+          detail: `${e.audio_id} 含收尾需 ${required.toFixed(2)} 秒，超过本段 ${seg.duration} 秒，请重新分镜` });
+      }
+    }
     if (rawSeg) {
       extraErrors.push(...findUnknownAudioIdsInSegment(rawSeg, validAudioIds, segIdx));
       const rawVisualTexts: string[] = [];
