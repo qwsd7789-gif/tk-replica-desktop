@@ -10,11 +10,14 @@
 | --- | --- | --- |
 | Mac · Apple 芯片（M 系列） | [TK-Replica-Studio-0.5.2-arm64.dmg](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/TK-Replica-Studio-0.5.2-arm64.dmg) | macOS 14.0 或更高 |
 | Mac · Intel 处理器 | [TK-Replica-Studio-0.5.2-x64.dmg](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/TK-Replica-Studio-0.5.2-x64.dmg) | macOS 13.4 或更高 |
-| 校验文件 | [SHA256SUMS](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/SHA256SUMS) | 可选，用于核对文件完整性 |
+| Windows · Intel / AMD 64 位 | [TK-Replica-Studio-Setup-0.5.2-x64.exe](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/TK-Replica-Studio-Setup-0.5.2-x64.exe) | Windows x64 |
+| Mac 校验文件 | [SHA256SUMS](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/SHA256SUMS) | 可选，用于核对文件完整性 |
+| Windows 校验文件 | [SHA256SUMS-Windows.txt](https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/SHA256SUMS-Windows.txt) | 可选，用于核对安装包 |
 
+- **Windows 安装**：运行下载的 `.exe`，建议使用默认安装目录。测试版未签名，Windows 可能提示发布者未知。
 - **查看芯片类型**：点击屏幕左上角苹果图标 →「关于本机」，看「芯片」或「处理器」。
-- **安装方式**：打开下载的 `.dmg`，将 **TK Replica Studio** 拖入「应用程序」文件夹即可。
-- **首次打开提示**：当前 `v0.5.2` 为测试版（未使用 Apple Developer ID 签名及公证），若 macOS 拦截提示无法打开，请到「系统设置 → 隐私与安全性」点击「仍要打开」。
+- **Mac 安装方式**：打开下载的 `.dmg`，将 **TK Replica Studio** 拖入「应用程序」文件夹即可。
+- **Mac 首次打开提示**：当前 `v0.5.2` 为测试版（未使用 Apple Developer ID 签名及公证），若 macOS 拦截提示无法打开，请到「系统设置 → 隐私与安全性」点击「仍要打开」。
 - **Intel 说明**：Intel 版已通过 Apple 芯片 Mac 上的 Rosetta 转译验证，尚未在 Intel 实机验证。
 
 ## 使用许可
