@@ -1,0 +1,55 @@
+name: Windows build check
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/windows-052]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Use Windows-compatible test command
+        run: |
+          node -e "const p=require('./package.json');p.scripts['test:core']=p.scripts['test:core'].replace('./node_modules/.bin/esbuild','esbuild');require('fs').writeFileSync('package.json',JSON.stringify(p))"
+      - run: npm run typecheck
+      - run: npm run test:core
+        shell: bash
+      - name: Download and verify shot detection model
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force resources/models | Out-Null
+          Invoke-WebRequest -Uri 'https://huggingface.co/elya5/transnetv2/resolve/e1cfcb717af91e41ffb84b5fd851505682c576ee/transnetv2.onnx' -OutFile resources/models/transnetv2.onnx
+          $actual = (Get-FileHash resources/models/transnetv2.onnx -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne 'c4d54a682bace32f25136ef83ca2c9d403e8f8193775efeb995172a0d95a8e0c') { throw 'Model checksum mismatch' }
+      - run: git restore package.json
+      - run: npm run package:win -- --x64 --publish never
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: tk-replica-windows-x64
+          path: release/*Setup*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Install and test packaged application
+        timeout-minutes: 5
+        run: |
+          $exe = (Get-ChildItem release/*Setup*.exe).FullName
+          Get-FileHash $exe | Format-List
+          $dest = "$env:RUNNER_TEMP\TKStudio"
+          $install = Start-Process $exe -ArgumentList "/S /D=$dest" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Installer failed' }
+          $app = Start-Process "$dest\TK Replica Studio.exe" -ArgumentList '--remote-debugging-port=19515 --disable-gpu' -PassThru -WorkingDirectory $dest
+          try {
+            Start-Sleep -Seconds 10
+            node scripts/windows-smoke.mjs
+            if ($LASTEXITCODE) { throw 'Smoke test failed' }
+          } finally { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue }
