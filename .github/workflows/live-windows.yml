@@ -1,0 +1,62 @@
+name: Free Windows release verification
+on:
+  push:
+    branches: [codex/free-windows-live-qa]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            key: X64
+          - os: windows-11-arm
+            key: ARM
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Verify published package and extract NSIS payload
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,OSArchitecture
+          $url='https://github.com/qwsd7789-gif/tk-replica-desktop/releases/download/v0.5.2/TK-Replica-Studio-Setup-0.5.2-x64.exe'
+          curl.exe -fLsS --retry 3 $url -o setup.exe
+          if ((Get-FileHash setup.exe).Hash -ne '966FCFBB1F29E9DAE93EF1EF5CBD280B75B4FB24B72817ABE4D30E37B0CED9BA') { throw 'Wrong release' }
+          if (!(Get-Command 7z -ErrorAction SilentlyContinue)) { throw 'Missing 7zip' }
+          7z x setup.exe -oouter -y | Select-Object -Last 8
+          $payload = (Get-ChildItem outer -Recurse -Filter 'app-64.7z').FullName
+          if (!$payload) { throw 'Missing payload' }
+          7z x $payload -oexpanded -y | Select-Object -Last 8
+          if (!(Test-Path 'expanded/TK Replica Studio.exe')) { throw 'Invalid payload' }
+      - name: Install and launch release
+        run: |
+          $p=Start-Process .\setup.exe -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode) { throw "Installer exit $($p.ExitCode)" }
+          $dest="$env:LOCALAPPDATA\Programs\TK Replica Studio"
+          foreach ($file in @('TK Replica Studio.exe','resources\app.asar')) {
+            if ((Get-FileHash "$dest\$file").Hash -ne (Get-FileHash "expanded\$file").Hash) {throw 'Installed file differs'}
+          }
+          $app=Start-Process "$dest\TK Replica Studio.exe" -ArgumentList '--remote-debugging-port=19515 --disable-gpu' -PassThru -WorkingDirectory $dest
+          Start-Sleep -Seconds 10
+          node scripts/windows-smoke.mjs
+          if ($LASTEXITCODE) { throw 'Smoke failed' }
+          "QA_PID=$($app.Id)" >> $env:GITHUB_ENV
+      - name: Paid cloud analysis image video composition and QC
+        env:
+          TK_LIVE: ${{ secrets[format('TK_QA_51512251_{0}', matrix.key)] }}
+        run: node scripts/live-qa.mjs
+      - name: Uninstall
+        if: always() && env.QA_PID != ''
+        run: |
+          Stop-Process -Id $env:QA_PID -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+          $dest="$env:LOCALAPPDATA\Programs\TK Replica Studio"
+          $p=Start-Process (Get-ChildItem "$dest\Uninstall*.exe").FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -or (Test-Path "$dest\TK Replica Studio.exe")) {throw 'Uninstall failed'}
