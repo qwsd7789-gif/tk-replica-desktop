@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [original, temp-user, d-drive, c-drive, default, temp-precreated]
+        mode: [gui1, gui2, gui3, user1, user2, user3]
     runs-on: windows-latest
     timeout-minutes: 7
     steps:
@@ -26,23 +26,40 @@ jobs:
           $exe = (Get-ChildItem release/*Setup*.exe).FullName
           if ((Get-FileHash $exe).Hash -ne '2A480F9E05BEE440EA0F463215DFEF915DC0691ACEC77520CBDD7A1788F81563') {throw 'hash'}
           $mode = '${{ matrix.mode }}'
-          $dest = "$env:RUNNER_TEMP\TKStudio"
-          $flags = '/S'
-          switch ($mode) {
-            'temp-user' {$flags += ' /currentuser'}
-            'd-drive' {$dest='D:\TKStudio'}
-            'c-drive' {$dest='C:\TKStudio'}
-            'default' {$dest="$env:LOCALAPPDATA\Programs\TK Replica Studio"}
-            'temp-precreated' {New-Item -Type Directory -Path $dest | Out-Null}
-          }
-          if ($mode -ne 'default') {$flags += " /D=$dest"}
-          Write-Host "CASE $mode args=$flags temp=$env:TEMP"
-          Get-PSDrive -PSProvider FileSystem | Format-Table Name,Free
           $time=Get-Date
-          $proc=Start-Process $exe -ArgumentList $flags -Wait -PassThru
+          if ($mode.StartsWith('gui')) {
+            Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+            $proc=Start-Process $exe -PassThru
+            $root=[System.Windows.Automation.AutomationElement]::RootElement
+            $scope=[System.Windows.Automation.TreeScope]
+            $ui=[System.Windows.Automation.AutomationElement]
+            $button=[System.Windows.Automation.ControlType]::Button
+            $cond=[System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$button)
+            for ($i=0; $i -lt 55; $i++) {
+              Start-Sleep -Seconds 1
+              if ($proc.HasExited) {break}
+              $proc.Refresh()
+              if (!$proc.MainWindowHandle) {continue}
+              try {
+                $win=$ui::FromHandle($proc.MainWindowHandle)
+                $buttons=$win.FindAll($scope::Descendants,$cond)
+                foreach ($b in $buttons) {
+                  $name=$b.Current.Name.Replace('&','')
+                  if ($b.Current.IsEnabled -and !$b.Current.IsOffscreen -and $name -match '^(Next|Install|Finish|I Agree|OK)') {
+                    Write-Host "CLICK $name"
+                    $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    Start-Sleep -Milliseconds 500
+                    break
+                  }
+                }
+              } catch {Write-Host "UI $($_.Exception.Message)"}
+            }
+          } else {
+            $proc=Start-Process $exe -ArgumentList '/S /currentuser' -PassThru -Wait
+          }
           $code=$proc.ExitCode
-          Write-Host "RESULT $mode exit=$code elapsed=$(((Get-Date)-$time).TotalSeconds) path=$dest exists=$(Test-Path $dest)"
-          Get-ChildItem $dest -ErrorAction SilentlyContinue | Select-Object Name,Length
-          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like '*TK Replica*' | Format-List DisplayName,InstallLocation
+          $app="$env:LOCALAPPDATA\Programs\TK Replica Studio\TK Replica Studio.exe"
+          Write-Host "RESULT $mode exit=$code installed=$(Test-Path $app)"
+          Start-Sleep -Seconds 3
           Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$time; Level=2} -ErrorAction SilentlyContinue | Select-Object -First 3 Message | Format-List
-          if ($code -ne 0 -or !(Test-Path "$dest\TK Replica Studio.exe")) {throw 'Installation failed'}
+          if ($code -ne 0 -or !(Test-Path $app)) {throw 'Installation failed'}
