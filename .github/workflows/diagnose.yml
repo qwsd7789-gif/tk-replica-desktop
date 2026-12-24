@@ -1,0 +1,48 @@
+name: Windows installer diagnosis
+on:
+  push:
+    branches: [codex/win-install-diagnosis]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [original, temp-user, d-drive, c-drive, default, temp-precreated]
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: tk-replica-windows-x64
+          path: release
+          run-id: 51486301073
+          github-token: ${{ github.token }}
+      - name: Test install
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem release/*Setup*.exe).FullName
+          if ((Get-FileHash $exe).Hash -ne '2A480F9E05BEE440EA0F463215DFEF915DC0691ACEC77520CBDD7A1788F81563') {throw 'hash'}
+          $mode = '${{ matrix.mode }}'
+          $dest = "$env:RUNNER_TEMP\TKStudio"
+          $flags = '/S'
+          switch ($mode) {
+            'temp-user' {$flags += ' /currentuser'}
+            'd-drive' {$dest='D:\TKStudio'}
+            'c-drive' {$dest='C:\TKStudio'}
+            'default' {$dest="$env:LOCALAPPDATA\Programs\TK Replica Studio"}
+            'temp-precreated' {New-Item -Type Directory -Path $dest | Out-Null}
+          }
+          if ($mode -ne 'default') {$flags += " /D=$dest"}
+          Write-Host "CASE $mode args=$flags temp=$env:TEMP"
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name,Free
+          $time=Get-Date
+          $proc=Start-Process $exe -ArgumentList $flags -Wait -PassThru
+          $code=$proc.ExitCode
+          Write-Host "RESULT $mode exit=$code elapsed=$(((Get-Date)-$time).TotalSeconds) path=$dest exists=$(Test-Path $dest)"
+          Get-ChildItem $dest -ErrorAction SilentlyContinue | Select-Object Name,Length
+          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like '*TK Replica*' | Format-List DisplayName,InstallLocation
+          Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$time; Level=2} -ErrorAction SilentlyContinue | Select-Object -First 3 Message | Format-List
+          if ($code -ne 0 -or !(Test-Path "$dest\TK Replica Studio.exe")) {throw 'Installation failed'}
