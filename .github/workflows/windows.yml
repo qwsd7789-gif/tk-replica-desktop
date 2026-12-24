@@ -1,0 +1,52 @@
+name: Windows build check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, codex/windows-installer-fix]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:core
+      - name: Check installer path fix and model
+        shell: bash
+        run: |
+          grep -q 'lstrcpynW' node_modules/app-builder-lib/templates/nsis/multiUser.nsh
+          bash scripts/model.sh
+      - run: npm run package:win -- --x64 --publish never
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v6
+        with:
+          name: tk-replica-windows-x64
+          path: release/*Setup*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [default, original, custom, gui, gui-repeat]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v7
+        with:
+          name: tk-replica-windows-x64
+          path: release
+      - run: ./scripts/windows-install.ps1 -Mode '${{ matrix.mode }}'
